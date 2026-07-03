@@ -431,9 +431,18 @@ async function listMaps(){
  d.innerHTML=maps.map(m=>`<div class="row" style="align-items:center;margin:4px 0">
    <span style="flex:2">${m.activo?'⭐':'·'} <b>${m.name}</b> <small>${m.kb} KB</small></span>
    <button class="b-info" style="margin:0" onclick="showMap('${m.name}')">👁️</button>
+   <button class="b-info" style="margin:0" onclick="dlMap('${m.name}')">⬇️</button>
    <button class="b-nav" style="margin:0" onclick="act('set_active_map','${m.name}').then(listMaps)">Usar</button>
    <button class="b-stop" style="margin:0" onclick="if(confirm('¿Borrar ${m.name}?'))act('delete_map','${m.name}').then(listMaps)">🗑️</button>
   </div>`).join('')||'<small>No hay mapas guardados.</small>';
+}
+function dlMap(n){
+ // descarga los dos ficheros del mapa (pgm + yaml)
+ ['pgm','yaml'].forEach((ext,i)=>setTimeout(()=>{
+   const a=document.createElement('a');
+   a.href='/download?name='+n+'&ext='+ext; a.download=n+'.'+ext;
+   document.body.appendChild(a); a.click(); a.remove();
+ }, i*600));
 }
 function showMap(n){
  document.getElementById('mapimg').innerHTML='<img src="/map.png?name='+n+'&t='+Date.now()+'">';
@@ -457,6 +466,23 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
+        elif u.path == "/download":
+            q = parse_qs(u.query)
+            name = "".join(c for c in q.get("name", [""])[0] if c.isalnum() or c in "-_")
+            ext = q.get("ext", [""])[0]
+            path = os.path.join(MAPS_DIR, "%s.%s" % (name, ext))
+            if ext not in ("pgm", "yaml") or not name or not os.path.exists(path):
+                self._send(404, "no existe", "text/plain; charset=utf-8")
+                return
+            with open(path, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             'attachment; filename="%s.%s"' % (name, ext))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path == "/map.png":
             name = "".join(c for c in parse_qs(u.query).get("name", ["casa"])[0]
                            if c.isalnum() or c in "-_")
