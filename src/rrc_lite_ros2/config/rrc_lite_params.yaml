@@ -21,9 +21,9 @@ rrc_lite_node:
     mecanum_wheels: false
 
     # ── Calibración del motor (2026-06-27, medido en el suelo) ───────────────
-    # El firmware entrega ~22% de la velocidad comandada (cmd 0.45 m/s -> 0.10
-    # real, consistente). Se compensa multiplicando el rps por 4.5.
-    rps_calib: 4.5
+    # Ruedas de goma (2026-07-03): calibrado en suelo con prueba de 100cm (97.5
+    # reales con 4.0 -> 4.10). Con las mecanum era 4.5 (parte era patinaje).
+    rps_calib: 4.10
     # Robot MONTADO GIRADO 180° (la trasera quedó como frente): invierte vx y vy
     # (el giro wz no cambia). Equivale al remapeo FL=M4, FR=M3, RL=M2, RR=M1.
     body_reversed: true
