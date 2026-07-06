@@ -303,6 +303,9 @@ def do_action(action, arg):
             return 1, "parametros TTS invalidos: %s" % e
     if action == "restart_eyes":
         return sh("sudo -n systemctl restart robot_eyes.service && echo 'Ojos reiniciados.'", 60)
+    if action == "stop_eyes":
+        return sh("sudo -n systemctl stop robot_eyes.service && "
+                  "echo 'Ojos y voz PARADOS: CPU libre para SLAM. Al acabar de mapear, usa Restaurar ojos.'", 60)
     if action == "reboot_pi":
         sh("sudo -n shutdown -r +0 'reinicio desde el panel' &", 5)
         return 0, "Reiniciando el Pi... vuelve a cargar esta pagina en ~1 minuto."
@@ -393,7 +396,8 @@ PAGE = """<!DOCTYPE html>
 <details><summary>🔧 Mantenimiento</summary>
  <button class="b-info" onclick="act('joy_test')">🎮 Probar mando (pulsa botones al lanzarlo)</button>
  <button class="b-warn" onclick="if(confirm('El robot girará un poco sobre sí mismo. ¿Suelo despejado?'))act('motor_test')">⚙️ Probar motores (giro de 1s)</button>
- <button class="b-info" onclick="act('restart_eyes')">👀 Reiniciar ojos</button>
+ <button class="b-warn" onclick="act('stop_eyes')">🧘 Modo mapeo puro (parar ojos y voz → CPU para SLAM)</button>
+ <button class="b-info" onclick="act('restart_eyes')">👀 Restaurar/reiniciar ojos</button>
  <button class="b-info" onclick="act('log')">📜 Log del robot</button>
  <button class="b-warn" onclick="if(confirm('¿Reiniciar la Raspberry?'))act('reboot_pi')">♻️ Reiniciar el Pi</button>
  <button class="b-stop" onclick="if(confirm('¿APAGAR la Raspberry de forma segura?'))act('shutdown_pi')">⏻ Apagar el Pi (seguro para la SSD)</button>
