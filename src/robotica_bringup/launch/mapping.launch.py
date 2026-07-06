@@ -75,7 +75,7 @@ def generate_launch_description():
     # 5. SLAM Toolbox (mode: mapping en el yaml)
     slam_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(slam_dir, 'launch', 'online_async_launch.py')),
+            os.path.join(slam_dir, 'launch', 'online_sync_launch.py')),
         launch_arguments={'slam_params_file': slam_yaml}.items())
 
     # 6. EKF: fusiona /odom_raw + IMU (giroscopio) -> TF odom->base_footprint
