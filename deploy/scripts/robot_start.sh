@@ -27,6 +27,13 @@ echo "========================================"
 # Quitar use_camera:=false si la HuskyLens está conectada
 MODE=$(cat /home/mimavi/robot_mode 2>/dev/null || echo mapping)
 echo "$(date): modo seleccionado: $MODE"
+# En MAPEO: ojos y voz PARADOS (foco absoluto de CPU en SLAM).
+# En navegacion/completo: ojos activos.
+if [ "$MODE" = "mapping" ]; then
+    sudo -n systemctl stop robot_eyes.service 2>/dev/null || true
+else
+    sudo -n systemctl start robot_eyes.service 2>/dev/null || true
+fi
 case "$MODE" in
   navigation) MAP=$(cat /home/mimavi/robot_map 2>/dev/null || echo /home/mimavi/maps/casa.yaml)
               exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" ;;
