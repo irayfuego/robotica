@@ -15,7 +15,10 @@ rrc_lite_node:
     # Chasis mecanum aluminio AliExpress (estimaciones iniciales — calibrar)
     wheelbase:    0.148   # metros: distancia entre ejes delantero/trasero
     track_width:  0.140   # metros: distancia entre centros de rueda izq/der
-    wheel_radius: 0.033   # metros: radio de las ruedas Mecanum (65mm diámetro)
+    wheel_radius: 0.0325  # metros: ruedas de GOMA fijas 65x27mm (2026-07-03)
+    # Ruedas de goma NO-mecanum (cambiadas por el patinaje del parquet).
+    # El lateral (vy) queda ANULADO: skid-steer 4WD (vx + giro).
+    mecanum_wheels: false
 
     # ── Calibración del motor (2026-06-27, medido en el suelo) ───────────────
     # El firmware entrega ~22% de la velocidad comandada (cmd 0.45 m/s -> 0.10

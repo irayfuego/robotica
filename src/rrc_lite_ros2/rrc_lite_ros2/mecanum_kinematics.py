@@ -62,12 +62,16 @@ class MecanumKinematics:
                  track_width: float = 0.140,
                  wheel_radius: float = 0.033,
                  rps_calib: float = 1.0,
-                 body_reversed: bool = False):
+                 body_reversed: bool = False,
+                 mecanum: bool = True):
         self.wheelbase    = wheelbase
         self.track_width  = track_width
         self.wheel_radius = wheel_radius
         self.rps_calib    = rps_calib
         self.body_reversed = body_reversed
+        # mecanum=False: ruedas de GOMA fijas (skid-steer 4WD). vy se anula:
+        # con ruedas fijas el termino lateral haria pelear a las ruedas.
+        self.mecanum = mecanum
         # L = (wheelbase + track_width) / 2  — brazo de palanca para la rotación
         self._L = (wheelbase + track_width) / 2.0
         # circunferencia efectiva: v_lineal (m/s) = rps * _circ
@@ -98,6 +102,9 @@ class MecanumKinematics:
         if self.body_reversed:
             vx = -vx
             vy = -vy
+
+        if not self.mecanum:
+            vy = 0.0
 
         rot = wz * self._L
 
@@ -138,7 +145,7 @@ class MecanumKinematics:
         v_rr = self._rps_to_ms( rps[3] / k)   # M4 RR derecha
 
         vx = (v_fl + v_fr + v_rl + v_rr) / 4.0
-        vy = (-v_fl + v_fr + v_rl - v_rr) / 4.0
+        vy = (-v_fl + v_fr + v_rl - v_rr) / 4.0 if self.mecanum else 0.0
         wz = (-v_fl + v_fr - v_rl + v_rr) / (4.0 * L)
 
         # Deshacer la inversion del montaje girado 180° (coherente con cmd_vel).

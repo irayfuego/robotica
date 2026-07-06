@@ -290,7 +290,7 @@ amcl:
     recovery_alpha_fast: 0.0
     recovery_alpha_slow: 0.0
     resample_interval: 1
-    robot_model_type: nav2_amcl::OmniMotionModel   # Mecanum → omnidireccional
+    robot_model_type: nav2_amcl::DifferentialMotionModel   # Mecanum → omnidireccional
     save_pose_rate: 0.5
     set_initial_pose: true
     initial_pose: {x: 0.0, y: 0.0, z: 0.0, yaw: 0.0}

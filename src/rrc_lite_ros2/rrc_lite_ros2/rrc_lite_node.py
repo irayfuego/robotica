@@ -82,6 +82,7 @@ class RrcLiteNode(Node):
         self.declare_parameter('wheel_radius',    0.033)
         self.declare_parameter('rps_calib',       4.5)
         self.declare_parameter('body_reversed',   True)
+        self.declare_parameter('mecanum_wheels',  False)
         self.declare_parameter('max_linear_vel',  0.25)
         self.declare_parameter('max_angular_vel', 1.5)
         self.declare_parameter('gimbal_pan_id',   1)
@@ -128,11 +129,13 @@ class RrcLiteNode(Node):
             self.get_logger().error(f'❌ Error al conectar con la placa: {e}')
             raise
 
+        mecanum = self.get_parameter('mecanum_wheels').value
         self._kinematics = MecanumKinematics(wheelbase, track_width, wheel_rad,
                                              rps_calib=rps_calib,
-                                             body_reversed=body_rev)
+                                             body_reversed=body_rev,
+                                             mecanum=mecanum)
         self.get_logger().info(
-            f'Cinematica: rps_calib={rps_calib}  body_reversed={body_rev}  '
+            f'Cinematica: rps_calib={rps_calib}  body_reversed={body_rev}  mecanum={mecanum}  '
             f'max_v={self._max_v}  max_w={self._max_w}')
 
         # ── Estado odometría ──────────────────────────────────────────────────
