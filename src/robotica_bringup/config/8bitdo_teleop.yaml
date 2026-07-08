@@ -34,16 +34,16 @@ teleop_twist_joy_node:
       x: 0.4    # Negativo: eje arriba=-1, queremos +v hacia adelante
       y: -0.4    # Negativo: eje izquierda=-1, queremos +v hacia la izquierda
     scale_linear_turbo:
-      x: 0.8
-      y: -0.8
+      x: 0.6
+      y: -0.6
 
     # Eje angular (yaw)
     axis_angular:
       yaw: 3     # Right stick X → giro
     scale_angular:
-      yaw: 1.2  # Negativo: ajusta sentido de giro si es necesario
+      yaw: 0.7  # Negativo: ajusta sentido de giro si es necesario
     scale_angular_turbo:
-      yaw: 2.0
+      yaw: 1.0
 
 joy_node:
   ros__parameters:
