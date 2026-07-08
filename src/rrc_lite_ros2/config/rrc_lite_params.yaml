@@ -21,7 +21,7 @@ rrc_lite_node:
     mecanum_wheels: false
     # Escala del gyro QMI8658 (2026-07-08): 360 grados reales -> midio 343.5
     # (corto 4.6%, dejaba las habitaciones rotadas en el mapa). 360/343.5:
-    gyro_scale: 1.048
+    gyro_scale: 1.053
 
     # ── Calibración del motor (2026-06-27, medido en el suelo) ───────────────
     # Ruedas de goma (2026-07-03): calibrado en suelo con prueba de 100cm (97.5
