@@ -36,6 +36,11 @@ else
 fi
 case "$MODE" in
   navigation) MAP=$(cat /home/mimavi/robot_map 2>/dev/null || echo /home/mimavi/maps/casa.yaml)
+              # Escribir el mapa en el yaml instalado: el arg map:= se pierde
+              # en localization_launch de nav2 (map_server quedaba vacio).
+              NAVP=/home/mimavi/robotica_ws/src/robotica_bringup/config/nav2_params.yaml
+              sed -i "s|^\(\s*yaml_filename:\).*|\1 $MAP|" "$NAVP"
+              echo "$(date): mapa para navegacion: $MAP"
               exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" ;;
   full)       exec ros2 launch robotica_bringup robot.launch.py use_camera:=false ;;
   *)          exec ros2 launch robotica_bringup mapping.launch.py ;;
