@@ -21,7 +21,10 @@
   <exec_depend>huskylens2_ros2</exec_depend>
 
   <!-- Sensores -->
-  <exec_depend>ldlidar_stl_ros2</exec_depend>
+  <exec_depend>m1ct_d2</exec_depend>
+  <exec_depend>joy_linux</exec_depend>
+  <exec_depend>teleop_twist_joy</exec_depend>
+  <exec_depend>foxglove_bridge</exec_depend>
 
   <!-- Navegación -->
   <exec_depend>robot_localization</exec_depend>
