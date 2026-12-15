@@ -175,6 +175,9 @@ class RrcLiteNode(Node):
         vx = max(-self._max_v, min(self._max_v, msg.twist.linear.x))
         vy = max(-self._max_v, min(self._max_v, msg.twist.linear.y))
         wz = max(-self._max_w, min(self._max_w, msg.twist.angular.z))
+        # Con ruedas fijas, la orden lateral tampoco debe entrar en /odom_raw.
+        if not self._kinematics.mecanum:
+            vy = 0.0
 
         self._vx = vx
         self._vy = vy
