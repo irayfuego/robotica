@@ -580,6 +580,10 @@ for s in robot-bringup.service robot_eyes.service robot-panel.service; do
 done
 sudo systemctl daemon-reload
 sudo systemctl enable robot-bringup.service robot_eyes.service robot-panel.service
+# Linger: sin el, systemd-logind (RemoveIPC=yes) borra la memoria compartida y los
+# semaforos de mimavi al cerrar su ultima sesion (p. ej. al salir de ssh), y los
+# servicios del robot, que corren como mimavi, se quedan sin ellos (audio ALSA, DDS).
+sudo loginctl enable-linger "${ROBOT_USER}"
 ok "Servicios instalados y habilitados (arrancaran tras compilar/reiniciar)"
 
 # --------------------------------------------------------------------------- #
