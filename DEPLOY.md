@@ -78,7 +78,7 @@ trabajo: del orden de 30-60 min en el Pi 4 de 2 GB). Lo que hace, en orden:
     habilitados (`robot-bringup`, `robot_eyes`, `robot-panel`).
     Nota: el descubrimiento ROS 2 está limitado al Pi a propósito (`ROS_DOMAIN_ID=0`,
     `ROS_STATIC_PEERS=127.0.0.1` y el perfil Fast DDS `deploy/config/fastdds_local.xml` vía
-    `FASTRTPS_DEFAULT_PROFILES_FILE`: solo memoria compartida + UDP en 127.0.0.1, sin anunciar las IP de
+    `FASTRTPS_DEFAULT_PROFILES_FILE`: solo UDP en 127.0.0.1, sin memoria compartida (logind la borra al cerrar sesión) y sin anunciar las IP de
     eth0/wlan0, así el descubrimiento sobrevive a que las interfaces suban o bajen). **No** definir
     `ROS_AUTOMATIC_DISCOVERY_RANGE`: rmw añade sus propios transportes y anula el perfil;
     un PC con ROS no vería el robot, pero Foxglove funciona por el websocket de `foxglove_bridge`.

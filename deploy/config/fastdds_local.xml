@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!--
-  Perfil Fast DDS "solo local": memoria compartida + UDPv4 limitado a loopback.
+  Perfil Fast DDS "solo local": UDPv4 limitado a loopback (127.0.0.1).
   Sin transportes por defecto, así los locators no anuncian las IP de eth0/wlan0
   y el descubrimiento sobrevive a que las interfaces suban o bajen.
+  Sin memoria compartida (SHM) a propósito: systemd-logind (RemoveIPC=yes, valor
+  por defecto) borra los ficheros de /dev/shm del usuario mimavi cada vez que
+  cierra su última sesión (por ejemplo, al salir de un ssh). Los nodos del
+  servicio seguían vivos, pero ningún proceso nuevo los descubría.
   Se carga con FASTRTPS_DEFAULT_PROFILES_FILE (Fast DDS 2.x).
 -->
 <dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
   <profiles>
     <transport_descriptors>
-      <transport_descriptor>
-        <transport_id>shm</transport_id>
-        <type>SHM</type>
-      </transport_descriptor>
       <transport_descriptor>
         <transport_id>udp_lo</transport_id>
         <type>UDPv4</type>
@@ -25,7 +25,6 @@
       <rtps>
         <useBuiltinTransports>false</useBuiltinTransports>
         <userTransports>
-          <transport_id>shm</transport_id>
           <transport_id>udp_lo</transport_id>
         </userTransports>
         <builtin>
