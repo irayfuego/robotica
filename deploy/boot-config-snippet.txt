@@ -1,6 +1,7 @@
 # Lineas relevantes para /boot/firmware/config.txt (Raspberry Pi 4B, Ubuntu 24.04)
 # Tras flashear el sistema, asegurar/añadir estas opciones y REINICIAR.
-# (Referencia extraida del Pi en funcionamiento; reconciliar con el config.txt real.)
+# deploy/install.sh las aplica de forma idempotente (copia de seguridad + sin duplicar:
+# si ya hay un dtoverlay/dtparam con la misma clave, lo reemplaza).
 
 # --- Interfaces ---
 dtparam=audio=on

@@ -1,0 +1,5 @@
+# /etc/sudoers.d/robot-mimavi  (lo instala deploy/install.sh; permisos 0440)
+# El robot (robot_start.sh, robot_panel.py) usa `sudo -n ...` sin contrasena para
+# arrancar/parar servicios y para el apagado/reinicio seguros desde el panel.
+# Se limita a lo imprescindible; NO es un NOPASSWD:ALL.
+mimavi ALL=(root) NOPASSWD: /usr/bin/systemctl, /usr/sbin/shutdown, /usr/sbin/reboot, /usr/sbin/poweroff
