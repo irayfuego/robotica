@@ -243,6 +243,8 @@ APT_OBLIGATORIOS=(
     openssh-client openssh-server
     # --- Memoria: zram (el modulo zram ya viene en linux-modules-*-raspi) ---
     systemd-zram-generator
+    # --- Wifi: diagnostico (iw) y base de datos de paises (regulatory-domain) ---
+    iw wireless-regdb
 )
 # Opcionales: si el paquete no existe en el repo se usa el respaldo indicado
 APT_OPCIONALES=(
