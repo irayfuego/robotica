@@ -19,7 +19,7 @@ Todo corre en una **Raspberry Pi 4B** con **ROS 2 Jazzy** (Ubuntu 24.04).
 
 | Componente | Detalle |
 |---|---|
-| **Computadora** | Raspberry Pi 4B (2 GB RAM, sin swap por defecto) |
+| **Computadora** | Raspberry Pi 4B (2 GB RAM; swap = zram, sin swap en la SD) |
 | **Alimentación Pi** | Powerbank USB 20000 mAh |
 | **Controladora motriz** | **RRC Lite** (Hiwonder, STM32F407VET6) — `/dev/ttyACM0`, 1 Mbaud, protocolo `0xAA 0x55 [Func][Len][Data][CRC8]` |
 | **Batería motores** | LiPo 7,4 V 6700 mAh (a la RRC) |
@@ -44,7 +44,7 @@ Todo corre en una **Raspberry Pi 4B** con **ROS 2 Jazzy** (Ubuntu 24.04).
 
 - **ROS 2 Jazzy** sobre Ubuntu 24.04 (aarch64).
 - **Navegación:** `slam_toolbox` (mapeo online async), `nav2` (Nav2), `robot_localization` (EKF), `twist_mux`.
-- **Teleop:** `joy` + `teleop_twist_joy`.
+- **Teleop:** `joy_linux` (mando 8BitDo por dongle, en mapeo y navegación) + `teleop_twist_joy`.
 - **Visualización:** `foxglove_bridge` (puerto 8765) → Foxglove Studio.
 - **Voz/IA:** Vosk (STT offline en el Pi) + Google **Gemini** (`gemini-2.5-flash-lite`) para comandos en lenguaje natural y visión (¿qué ves?).
 
@@ -152,12 +152,17 @@ colcon build --packages-select <paquete>
 source install/setup.bash
 ```
 
-⚠️ **Compilar C++ (rclcpp) en el Pi 2GB sin swap lo CONGELA por OOM.** Antes de un
-build C++ (p. ej. `m1ct_d2`): parar el bringup, **añadir swap** y compilar en serie:
+⚠️ **Compilar C++ (rclcpp) en el Pi 2GB sin swap lo CONGELA por OOM.** El swap habitual
+del robot es **zram** (RAM comprimida, lo configura `deploy/install.sh`); NO se deja un
+swap permanente en la microSD (la desgasta). Para compilar C++ se usa un swap **temporal**
+que se borra al acabar. Lo más cómodo: `~/build_lidar.sh` (compila `m1ct_d2` y lo gestiona
+solo) o, a mano:
 ```bash
 sudo systemctl stop robot-bringup.service
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+sudo fallocate -l 2G /var/swap-colcon.img && sudo chmod 600 /var/swap-colcon.img \
+  && sudo mkswap /var/swap-colcon.img && sudo swapon /var/swap-colcon.img
 MAKEFLAGS=-j1 colcon build --packages-select m1ct_d2 --parallel-workers 1 --executor sequential
+sudo swapoff /var/swap-colcon.img && sudo rm /var/swap-colcon.img     # NO dejarlo
 ```
 Los paquetes Python (la mayoría) no tienen este problema.
 

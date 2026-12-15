@@ -1,4 +1,6 @@
 #!/bin/bash
+# OBSOLETO: usar deploy/install.sh (instala TODO: Nav2, SLAM, Piper, zram, servicios...).
+# Este script solo instalaba ROS base + extras y se conserva como referencia historica.
 # =============================================================================
 # setup_ros2_jazzy.sh
 # Instalación automática de ROS 2 Jazzy Jalisco en Ubuntu Server 24.04 LTS
