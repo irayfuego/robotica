@@ -201,7 +201,7 @@ APT_OBLIGATORIOS=(
     python3-argcomplete python3-pytest
     build-essential cmake git wget nano htop unzip rsync
     python3-pip python3-dev python3-yaml
-    i2c-tools libserial-dev libudev-dev libgpiod-dev python3-gpiod
+    i2c-tools libserial-dev libudev-dev libgpiod-dev python3-libgpiod
     # --- Paquetes ROS de robotica movil (setup_ros2_jazzy.sh) ---
     ros-jazzy-teleop-twist-keyboard ros-jazzy-joy
     ros-jazzy-robot-state-publisher ros-jazzy-joint-state-publisher ros-jazzy-xacro
@@ -230,8 +230,8 @@ APT_OBLIGATORIOS=(
     alsa-utils sox libsox-fmt-all espeak-ng
     # --- Red / acceso ---
     openssh-client openssh-server
-    # --- Memoria: zram (en la Pi, el modulo vive en linux-modules-extra-raspi) ---
-    systemd-zram-generator linux-modules-extra-raspi
+    # --- Memoria: zram (el modulo zram ya viene en linux-modules-*-raspi) ---
+    systemd-zram-generator
 )
 # Opcionales: si el paquete no existe en el repo se usa el respaldo indicado
 APT_OPCIONALES=(

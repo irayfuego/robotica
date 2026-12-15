@@ -67,7 +67,7 @@ DISP_MB="$(free -m | awk '/^Mem:/{print $7}')"
 
 swapon --show=NAME,SIZE,USED --noheadings 2>/dev/null | grep -q zram
 resultado no $? "zram activo: $(swapon --show=NAME,SIZE,USED --noheadings 2>/dev/null | grep zram | tr -s ' ')" \
-    "zram NO activo (reinicia si acabas de instalar; modulo en linux-modules-extra-raspi)"
+    "zram NO activo (reinicia si acabas de instalar)"
 if swapon --show=NAME --noheadings 2>/dev/null | grep -Eq '^/(swapfile|swap\.img|var/swap)'; then
     resultado no 1 "" "hay un swap en FICHERO activo (deberia ser solo zram; desgasta la SD)"
 fi
