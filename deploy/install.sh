@@ -143,6 +143,17 @@ ok "Preflight correcto (Ubuntu ${VERSION_ID} ${MODELO_PI})"
 # 2. Actualizacion completa del sistema
 # --------------------------------------------------------------------------- #
 paso "apt update + full-upgrade (TODO de golpe, antes de instalar ROS)"
+# Algunas imagenes de Ubuntu para la Pi traen ubuntu.sources solo con `noble` y
+# `noble-security`. Sin `noble-updates`, los paquetes -dev del release piden
+# versiones de librerias mas viejas que las instaladas y apt falla con
+# "held broken packages". Se activan noble-updates y noble-backports.
+UBU_SRC=/etc/apt/sources.list.d/ubuntu.sources
+if [ -f "$UBU_SRC" ] && ! grep -qE '^Suites:.*noble-updates' "$UBU_SRC"; then
+    sudo cp -n "$UBU_SRC" "${UBU_SRC}.orig"
+    sudo sed -i -E 's/^Suites:[[:space:]]*noble[[:space:]]*$/Suites: noble noble-updates noble-backports/' "$UBU_SRC"
+    grep -qE '^Suites:.*noble-updates' "$UBU_SRC" || fallo "No pude activar noble-updates en $UBU_SRC"
+    ok "Activados noble-updates y noble-backports en $UBU_SRC"
+fi
 apt_get update
 apt_get full-upgrade
 # Si se actualizo el kernel/firmware hay que reiniciar antes de que algunas
