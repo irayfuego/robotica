@@ -76,6 +76,9 @@ trabajo: del orden de 30-60 min en el Pi 4 de 2 GB). Lo que hace, en orden:
 9. Grupos del usuario, regla **udev** del LIDAR (`/dev/sc_mini`), `sudoers` mínimo.
 10. Scripts a `~`, `.bashrc` con el entorno ROS y **servicios systemd** instalados y
     habilitados (`robot-bringup`, `robot_eyes`, `robot-panel`).
+    Nota: el descubrimiento ROS 2 está limitado al Pi a propósito (`ROS_DOMAIN_ID=0`,
+    `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_STATIC_PEERS=127.0.0.1`): así no depende de que la red esté arriba al arrancar;
+    un PC con ROS no vería el robot, pero Foxglove funciona por el websocket de `foxglove_bridge`.
 11. Plantilla de la clave de Gemini (ver Parte C).
 12. **Compilación**: swap **temporal** de 2 GB → `colcon build` con `MAKEFLAGS=-j1`
     y un solo worker → se borra el swap. (`rf2o_laser_odometry` se omite: está descartado.)

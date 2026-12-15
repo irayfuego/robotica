@@ -7,6 +7,9 @@ ExecStart=/usr/bin/python3 /home/mimavi/robot_panel.py
 Restart=always
 RestartSec=3
 User=mimavi
+Environment=ROS_DOMAIN_ID=0
+Environment=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+Environment=ROS_STATIC_PEERS=127.0.0.1
 
 [Install]
 WantedBy=multi-user.target

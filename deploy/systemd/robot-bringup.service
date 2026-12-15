@@ -26,6 +26,9 @@ KillSignal=SIGINT
 # Variables de entorno base
 Environment=HOME=/home/mimavi
 Environment=USER=mimavi
+Environment=ROS_DOMAIN_ID=0
+Environment=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+Environment=ROS_STATIC_PEERS=127.0.0.1
 
 # Acceso a dispositivos USB/serial (dialout ya en el grupo del usuario)
 SupplementaryGroups=dialout input

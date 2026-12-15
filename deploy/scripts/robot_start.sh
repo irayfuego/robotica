@@ -15,7 +15,10 @@ source /opt/ros/jazzy/setup.bash
 source /home/mimavi/robotica_ws/install/setup.bash
 
 export ROS_DOMAIN_ID=0
-export ROS_LOCALHOST_ONLY=0
+# Descubrimiento solo local: no depende de que eth0/wlan0 tengan portadora al arrancar
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# Par unicast a 127.0.0.1: lo no tiene MULTICAST y sin ruta (DHCP aun no listo) el multicast no llega
+export ROS_STATIC_PEERS=127.0.0.1
 
 # Log con timestamp
 exec >> /tmp/robot_bringup.log 2>&1

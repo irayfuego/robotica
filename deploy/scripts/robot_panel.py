@@ -18,6 +18,12 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+# Entorno ROS 2: descubrimiento solo local (en el Pi). Va antes de importar/lanzar nada de ROS.
+os.environ.setdefault("ROS_DOMAIN_ID", "0")
+os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+os.environ.setdefault("ROS_STATIC_PEERS", "127.0.0.1")  # unicast por loopback
+os.environ.pop("ROS_LOCALHOST_ONLY", None)
+
 WS = "/home/mimavi/robotica_ws"
 TELEOP_YAML = WS + "/src/robotica_bringup/config/8bitdo_teleop.yaml"
 SLAM_YAML = WS + "/src/robotica_bringup/config/slam_toolbox.yaml"

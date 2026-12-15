@@ -91,7 +91,7 @@ else
     # shellcheck disable=SC1091
     source "${ROBOT_HOME}/robotica_ws/install/setup.bash"
     set -u
-    export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0
+    export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS=127.0.0.1
 
     NODOS="$(timeout 20 ros2 node list 2>/dev/null || true)"
     # Nodos comunes + los propios de cada modo

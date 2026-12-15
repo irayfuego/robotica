@@ -5,7 +5,15 @@ Lanza robot_eyes_node, huskylens_gaze_bridge, huskylens_tts_node y
 voice_command_node en el mismo proceso usando MultiThreadedExecutor.
 Los parametros se cargan desde config/robot_eyes_params.yaml via --params-file.
 """
+import os
 import sys
+
+# Entorno ROS 2: descubrimiento solo local (en el Pi). Va antes de importar/lanzar nada de ROS.
+os.environ.setdefault("ROS_DOMAIN_ID", "0")
+os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+os.environ.setdefault("ROS_STATIC_PEERS", "127.0.0.1")  # unicast por loopback
+os.environ.pop("ROS_LOCALHOST_ONLY", None)
+
 sys.path.insert(0, "/home/mimavi/robotica_ws/install/robot_eyes/lib/python3.12/site-packages")
 
 import rclpy

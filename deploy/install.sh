@@ -550,24 +550,27 @@ mkdir -p "${ROBOT_HOME}/maps"
 ok "Scripts copiados a ${ROBOT_HOME} (+ symlink launch_eyes.py, carpeta maps/)"
 
 MARCA_BASHRC="# >>> robotica (deploy/install.sh) >>>"
-if ! grep -qF "${MARCA_BASHRC}" "${ROBOT_HOME}/.bashrc"; then
+FIN_BASHRC="# <<< robotica <<<"
+touch "${ROBOT_HOME}/.bashrc"
+# Idempotente: si ya hay un bloque (version antigua o actual) se elimina y se reescribe
+sed -i "\|^${MARCA_BASHRC}\$|,\|^${FIN_BASHRC}\$|d" "${ROBOT_HOME}/.bashrc"
+{
     cat >> "${ROBOT_HOME}/.bashrc" <<'EOF'
 
 # >>> robotica (deploy/install.sh) >>>
 source /opt/ros/jazzy/setup.bash
 [ -f "$HOME/robotica_ws/install/setup.bash" ] && source "$HOME/robotica_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0          # igual que los servicios systemd
-export ROS_LOCALHOST_ONLY=0
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST   # descubrimiento solo en el Pi (no depende de la red)
+export ROS_STATIC_PEERS=127.0.0.1               # unicast por loopback (lo no tiene MULTICAST)
 eval "$(register-python-argcomplete ros2)"
 eval "$(register-python-argcomplete colcon)"
 alias cb='cd ~/robotica_ws && colcon build --symlink-install'
 alias cs='cd ~/robotica_ws && source install/setup.bash'
 # <<< robotica <<<
 EOF
-    ok ".bashrc: entorno ROS anadido"
-else
-    ok ".bashrc: entorno ROS ya configurado"
-fi
+    ok ".bashrc: entorno ROS escrito (bloque unico)"
+}
 
 for s in robot-bringup.service robot_eyes.service robot-panel.service; do
     sudo install -m 0644 "${DEPLOY_DIR}/systemd/${s}" "/etc/systemd/system/${s}"

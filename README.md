@@ -177,7 +177,10 @@ Los paquetes Python (la mayoría) no tienen este problema.
   usar `qos_profile_sensor_data`.
 - **`static_transform_publisher`:** su nombre de proceso se trunca a `static_transfor`
   (15 chars); ojo al matar/relanzar para no acumular publicadores de TF en conflicto.
-- **ROS_DOMAIN_ID=0** y `ROS_LOCALHOST_ONLY=0` en los servicios.
+- **ROS_DOMAIN_ID=0** y `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` + `ROS_STATIC_PEERS=127.0.0.1` en los servicios, scripts y `.bashrc`
+  (`ROS_LOCALHOST_ONLY` ya no se usa). El descubrimiento queda limitado al propio Pi a propósito: no
+  depende de las interfaces de red (evita la carrera con eth0 en el arranque) y un PC con ROS no
+  vería el robot; Foxglove funciona igual porque entra por el websocket de `foxglove_bridge`.
 
 ---
 
