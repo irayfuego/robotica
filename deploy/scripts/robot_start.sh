@@ -15,8 +15,11 @@ source /opt/ros/jazzy/setup.bash
 source /home/mimavi/robotica_ws/install/setup.bash
 
 export ROS_DOMAIN_ID=0
-# Descubrimiento solo local: no depende de que eth0/wlan0 tengan portadora al arrancar
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# Descubrimiento solo local con perfil Fast DDS (SHM + UDP en 127.0.0.1): no anuncia las IP de
+# eth0/wlan0, asi sobrevive a que las interfaces suban o bajen. OJO: ROS_AUTOMATIC_DISCOVERY_RANGE
+# hace que rmw añada sus propios transportes y anule el perfil, por eso se quita.
+unset ROS_AUTOMATIC_DISCOVERY_RANGE
+export FASTRTPS_DEFAULT_PROFILES_FILE=/home/mimavi/robotica_ws/deploy/config/fastdds_local.xml
 # Par unicast a 127.0.0.1: lo no tiene MULTICAST y sin ruta (DHCP aun no listo) el multicast no llega
 export ROS_STATIC_PEERS=127.0.0.1
 

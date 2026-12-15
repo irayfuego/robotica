@@ -27,7 +27,7 @@ KillSignal=SIGINT
 Environment=HOME=/home/mimavi
 Environment=USER=mimavi
 Environment=ROS_DOMAIN_ID=0
-Environment=ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+Environment=FASTRTPS_DEFAULT_PROFILES_FILE=/home/mimavi/robotica_ws/deploy/config/fastdds_local.xml
 Environment=ROS_STATIC_PEERS=127.0.0.1
 
 # Acceso a dispositivos USB/serial (dialout ya en el grupo del usuario)

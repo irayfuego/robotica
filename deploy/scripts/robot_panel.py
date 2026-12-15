@@ -18,9 +18,12 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-# Entorno ROS 2: descubrimiento solo local (en el Pi). Va antes de importar/lanzar nada de ROS.
+# Entorno ROS 2 (en el Pi). Va antes de importar/lanzar nada de ROS.
 os.environ.setdefault("ROS_DOMAIN_ID", "0")
-os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+# Descubrimiento solo local con perfil Fast DDS (SHM + UDP en 127.0.0.1); ver deploy/config/fastdds_local.xml.
+# ROS_AUTOMATIC_DISCOVERY_RANGE anularia el perfil (rmw añade sus transportes), asi que se quita.
+os.environ.pop("ROS_AUTOMATIC_DISCOVERY_RANGE", None)
+os.environ.setdefault("FASTRTPS_DEFAULT_PROFILES_FILE", "/home/mimavi/robotica_ws/deploy/config/fastdds_local.xml")
 os.environ.setdefault("ROS_STATIC_PEERS", "127.0.0.1")  # unicast por loopback
 os.environ.pop("ROS_LOCALHOST_ONLY", None)
 

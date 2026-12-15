@@ -563,7 +563,8 @@ sed -i "\|^${MARCA_BASHRC}\$|,\|^${FIN_BASHRC}\$|d" "${ROBOT_HOME}/.bashrc"
 source /opt/ros/jazzy/setup.bash
 [ -f "$HOME/robotica_ws/install/setup.bash" ] && source "$HOME/robotica_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0          # igual que los servicios systemd
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST   # descubrimiento solo en el Pi (no depende de la red)
+unset ROS_AUTOMATIC_DISCOVERY_RANGE            # anularia el perfil Fast DDS (rmw añade sus transportes)
+export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/robotica_ws/deploy/config/fastdds_local.xml"   # SHM + UDP solo en 127.0.0.1
 export ROS_STATIC_PEERS=127.0.0.1               # unicast por loopback (lo no tiene MULTICAST)
 eval "$(register-python-argcomplete ros2)"
 eval "$(register-python-argcomplete colcon)"

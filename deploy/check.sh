@@ -91,7 +91,8 @@ else
     # shellcheck disable=SC1091
     source "${ROBOT_HOME}/robotica_ws/install/setup.bash"
     set -u
-    export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS=127.0.0.1
+    unset ROS_AUTOMATIC_DISCOVERY_RANGE
+    export ROS_DOMAIN_ID=0 ROS_STATIC_PEERS=127.0.0.1 FASTRTPS_DEFAULT_PROFILES_FILE="${ROBOT_HOME}/robotica_ws/deploy/config/fastdds_local.xml"
 
     # --no-daemon: un daemon arrancado antes con otro entorno no ve nada.
     # --spin-time 5: con descubrimiento solo local tarda unos segundos en ver todos.
