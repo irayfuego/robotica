@@ -46,6 +46,7 @@ from std_msgs.msg import Float32
 
 from tf2_ros import TransformBroadcaster
 
+from rrc_lite_ros2.gyro_bias import GyroBias
 from rrc_lite_ros2.hiwonder_board import HiwonderBoard
 from rrc_lite_ros2.mecanum_kinematics import MecanumKinematics
 
@@ -84,6 +85,13 @@ class RrcLiteNode(Node):
         self.declare_parameter('body_reversed',   True)
         self.declare_parameter('mecanum_wheels',  False)
         self.declare_parameter('gyro_scale',      1.048)
+        # Sesgo del giroscopio (se estima en reposo y se resta; ver gyro_bias.py)
+        self.declare_parameter('gyro_bias_auto',        True)
+        self.declare_parameter('gyro_bias_warmup_s',    2.0)
+        self.declare_parameter('gyro_bias_init_s',      3.0)
+        self.declare_parameter('gyro_bias_still_s',     1.0)
+        self.declare_parameter('gyro_bias_max_dev_dps', 1.0)
+        self.declare_parameter('gyro_bias_tau_s',       20.0)
         self.declare_parameter('max_linear_vel',  0.25)
         self.declare_parameter('max_angular_vel', 1.5)
         self.declare_parameter('gimbal_pan_id',   1)
@@ -131,6 +139,13 @@ class RrcLiteNode(Node):
             raise
 
         self._gyro_scale = float(self.get_parameter('gyro_scale').value)
+        self._gyro_bias = GyroBias(
+            auto=self.get_parameter('gyro_bias_auto').value,
+            warmup_s=self.get_parameter('gyro_bias_warmup_s').value,
+            init_s=self.get_parameter('gyro_bias_init_s').value,
+            still_s=self.get_parameter('gyro_bias_still_s').value,
+            max_dev_dps=self.get_parameter('gyro_bias_max_dev_dps').value,
+            tau_s=self.get_parameter('gyro_bias_tau_s').value)
         mecanum = self.get_parameter('mecanum_wheels').value
         self._kinematics = MecanumKinematics(wheelbase, track_width, wheel_rad,
                                              rps_calib=rps_calib,
@@ -210,6 +225,13 @@ class RrcLiteNode(Node):
         imu_data = self._board.get_imu()
         if imu_data is not None:
             ax, ay, az, gx, gy, gz = imu_data
+            # Sesgo del gyro: se estima en reposo (ordenes vx/vy/wz == 0)
+            moving = (self._vx != 0 or self._vy != 0 or self._wz != 0)
+            if self._gyro_bias.update(time.monotonic(), (gx, gy, gz), moving):
+                bx, by, bz = self._gyro_bias.bias
+                self.get_logger().info(
+                    f'Sesgo giroscopio (°/s): x={bx:.4f} y={by:.4f} z={bz:.4f}')
+            bx, by, bz = self._gyro_bias.bias
             imu_msg = Imu()
             imu_msg.header.stamp    = now
             imu_msg.header.frame_id = self._imu_fr
@@ -217,9 +239,9 @@ class RrcLiteNode(Node):
             imu_msg.linear_acceleration.y = ay * _G
             imu_msg.linear_acceleration.z = az * _G
             gs = self._gyro_scale
-            imu_msg.angular_velocity.x = math.radians(gx) * gs
-            imu_msg.angular_velocity.y = math.radians(gy) * gs
-            imu_msg.angular_velocity.z = math.radians(gz) * gs
+            imu_msg.angular_velocity.x = math.radians(gx - bx) * gs
+            imu_msg.angular_velocity.y = math.radians(gy - by) * gs
+            imu_msg.angular_velocity.z = math.radians(gz - bz) * gs
             imu_msg.orientation_covariance[0] = -1.0  # orientación no disponible
             imu_msg.angular_velocity_covariance = [
                 0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01]
