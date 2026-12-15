@@ -93,7 +93,9 @@ else
     set -u
     export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS=127.0.0.1
 
-    NODOS="$(timeout 20 ros2 node list 2>/dev/null || true)"
+    # --no-daemon: un daemon arrancado antes con otro entorno no ve nada.
+    # --spin-time 5: con descubrimiento solo local tarda unos segundos en ver todos.
+    NODOS="$(timeout 30 ros2 node list --no-daemon --spin-time 5 2>/dev/null | sort -u || true)"
     # Nodos comunes + los propios de cada modo
     COMUNES="/rrc_lite_node /m1ct_d2_node /ekf_filter_node /foxglove_bridge /joy_node /teleop_twist_joy_node"
     case "${MODO}" in
