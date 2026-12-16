@@ -17,8 +17,8 @@ Diseno:
   * La ejecucion de comandos es inyectable: runner(argv, timeout) -> (codigo, salida).
     Codigo 124 = timeout.
 
-Pendiente (siguiente paso, NO implementado): cargar/reanudar el grafo con
-/slam_toolbox/deserialize_map.
+La reanudacion solicita cargar el grafo con /slam_toolbox/deserialize_map.
+El acuse sin campos requiere verificar el resultado en el mapeador.
 """
 import json
 import math
@@ -27,6 +27,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from datetime import datetime
@@ -34,12 +35,18 @@ from datetime import datetime
 OK = 0
 ERROR = 1
 PARCIAL = 2          # guardado, pero incompleto (el panel lo muestra como aviso)
+PENDIENTE = 3        # acuse ROS sin confirmacion de que se cargo el grafo
 TIMEOUT = 124
 
 DEFAULT_LABEL = "casa"
 PAPELERA = ".papelera"
 SERIALIZE_SERVICE = "/slam_toolbox/serialize_map"
 SERIALIZE_TYPE = "slam_toolbox/srv/SerializePoseGraph"
+DESERIALIZE_SERVICE = "/slam_toolbox/deserialize_map"
+DESERIALIZE_TYPE = "slam_toolbox/srv/DeserializePoseGraph"
+DESERIALIZE_TIMEOUT = 60
+START_AT_FIRST_NODE = 1
+START_AT_GIVEN_POSE = 2
 SLAM_PACKAGE = "ros-jazzy-slam-toolbox"
 MAP_SAVER_TIMEOUT = 40
 SERVICE_LIST_TIMEOUT = 20
@@ -452,6 +459,80 @@ def file_path(maps_dir, ident, ext):
     return path if os.path.isfile(path) else None
 
 
+def _complete_graph(info, name):
+    saved = info.get("guardado")
+    return (info.get("version") == name and info.get("estado") == "completo"
+            and isinstance(saved, dict) and saved.get("navegacion") is True
+            and saved.get("grafo") is True)
+
+
+def _resume_prefix(maps_dir, ident):
+    if not isinstance(ident, str) or not VERSION_RE.fullmatch(ident):
+        raise ValueError("Elija una versión guardada completa.")
+    found = resolve(maps_dir, ident)
+    if not found or found[0] != "version":
+        raise ValueError("La versión no existe o no es un directorio de mapas válido.")
+    _, folder, name = found
+    prefix = os.path.abspath(os.path.join(folder, name))
+    paths = [os.path.join(folder, "info.json")]
+    paths.extend(prefix + "." + ext for ext in ("yaml", "pgm", "posegraph", "data"))
+    for path in paths:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+            raise ValueError("Archivo vacío, enlazado o irregular: " + os.path.basename(path))
+    if not _complete_graph(_read_info(folder, name), name):
+        raise ValueError("La versión no está registrada como completa con grafo.")
+    problems, _ = validate_nav_pair(folder, name, 0)
+    if problems:
+        raise ValueError("Pareja YAML/PGM inválida: " + "; ".join(problems))
+    return prefix
+
+
+def _initial_pose(start, pose):
+    if start == "primer_nodo" and pose is None:
+        return START_AT_FIRST_NODE, {"x": 0.0, "y": 0.0, "theta": 0.0}
+    if start != "pose_dada" or not isinstance(pose, dict):
+        raise ValueError("Elija el primer nodo o indique x, y y rumbo de la pose guardada.")
+    values = (pose.get("x"), pose.get("y"), pose.get("yaw_deg"))
+    if any(type(value) not in (int, float) for value in values):
+        raise ValueError("Introduzca x, y y rumbo como números finitos.")
+    x, y, yaw = map(float, values)
+    if not all(map(math.isfinite, (x, y, yaw))):
+        raise ValueError("Introduzca x, y y rumbo como números finitos.")
+    return START_AT_GIVEN_POSE, {"x": x, "y": y, "theta": math.radians(math.remainder(yaw, 360))}
+
+
+def resume_version(maps_dir, ident, start, pose, confirmation, runner, mode):
+    """Solicita reemplazar el grafo en memoria. Nunca confirma la relocalización."""
+    if mode != "mapping":
+        return ERROR, "Retomar está disponible solo en modo Mapeo."
+    if not isinstance(ident, str) or confirmation != ident:
+        return ERROR, "Confirme que desea sustituir la sesión actual por la versión elegida."
+    try:
+        prefix = _resume_prefix(maps_dir, ident)
+        match_type, initial_pose = _initial_pose(start, pose)
+    except (OSError, ValueError, OverflowError) as exc:
+        return ERROR, "No se solicitó retomar: %s" % exc
+
+    code, out = runner(["ros2", "lifecycle", "get", "/slam_toolbox"], SERVICE_LIST_TIMEOUT)
+    if code != 0 or "active [3]" not in map(str.strip, out.splitlines()):
+        return ERROR, "No se solicitó retomar: SLAM Toolbox no está activo (%s)." % _tail(out, 150)
+    code, out = runner(["ros2", "service", "type", DESERIALIZE_SERVICE], SERVICE_LIST_TIMEOUT)
+    if code != 0 or out.strip() != DESERIALIZE_TYPE:
+        return ERROR, "No se solicitó retomar: servicio ROS ausente o de tipo inesperado (%s)." % _tail(out, 150)
+    request = json.dumps({"filename": prefix, "match_type": match_type, "initial_pose": initial_pose},
+                         allow_nan=False)
+    code, out = runner(["ros2", "service", "call", DESERIALIZE_SERVICE, DESERIALIZE_TYPE, request],
+                       DESERIALIZE_TIMEOUT)
+    ack = re.search(r"(?m)^response:[ \t]*\r?\n"
+                    r"slam_toolbox\.srv\.DeserializePoseGraph_Response\(\)[ \t]*\r?$", out)
+    if code != 0 or not ack:
+        return ERROR, ("Carga indeterminada (%s). Compruebe el mapa y el log antes de volver a intentarlo."
+                       % _tail(out, 250))
+    return PENDIENTE, ("SLAM Toolbox respondió para %s, sin confirmar el resultado. "
+                       "Verifique el mapa, el primer ajuste de pose y el log antes de continuar." % ident)
+
+
 def list_maps(maps_dir, active_yaml):
     """Versiones (mas nuevas primero) y despues mapas planos antiguos."""
     items = []
@@ -464,7 +545,8 @@ def list_maps(maps_dir, active_yaml):
         items.append({
             "name": n, "tipo": "version",
             "estado": info.get("estado") or ("completo" if graph else "parcial"),
-            "grafo": graph, "etiqueta": info.get("etiqueta", ""),
+            "grafo": graph, "reanudable": graph and _complete_graph(info, n),
+            "etiqueta": info.get("etiqueta", ""),
             "fecha": info.get("fecha", ""), "nota": info.get("nota", ""),
             "kb": os.path.getsize(pgm) // 1024 if os.path.exists(pgm) else 0,
             "activo": os.path.join(folder, n + ".yaml") == active_yaml,

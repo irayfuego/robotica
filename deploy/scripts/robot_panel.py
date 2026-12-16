@@ -250,6 +250,16 @@ def do_action(action, arg):
                 return 1, "parametros de guardado invalidos"
         return map_versions.save_version(MAPS_DIR, label, note, map_versions.make_ros_runner(WS),
                                          mode=get_mode())
+    if action == "resume_map":
+        try:
+            p = json.loads(arg)
+            if not isinstance(p, dict):
+                raise ValueError("Se esperaba un objeto.")
+        except (TypeError, ValueError) as e:
+            return 1, "Parámetros de reanudación inválidos: %s" % e
+        return map_versions.resume_version(
+            MAPS_DIR, p.get("name"), p.get("inicio"), p.get("pose"), p.get("confirmacion"),
+            map_versions.make_ros_runner(WS), mode=get_mode())
     if action == "map_note":
         try:
             p = json.loads(arg)
@@ -419,7 +429,7 @@ async function act(a, arg){
   const r=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({action:a,arg:arg||''})});
   const j=await r.json();
-  o.textContent=(j.ok?'✅ ':(j.parcial?'⚠️ ':'❌ '))+j.out;
+  o.textContent=(j.ok?'✅ ':((j.parcial||j.pendiente)?'⚠️ ':'❌ '))+j.out;
   if(a==='status'&&j.ok){try{
     const s=JSON.parse(j.out), sp=s.velocidades.match(/[\\d.]+/g);
     if(sp){['v','vt','w','wt'].forEach((id,i)=>document.getElementById(id).value=sp[i]);}
@@ -441,10 +451,30 @@ async function listMaps(){
    <div class="row" style="align-items:center;margin:4px 0">
    <button class="b-info" style="margin:0" onclick="showMap('${m.name}')">👁️</button>
    <button class="b-nav" style="margin:0" onclick="act('set_active_map','${m.name}').then(listMaps)">Usar</button>
+   ${m.reanudable?`<button class="b-map" style="margin:0" onclick="resumeMap('${m.name}',true)">Retomar desde el primer nodo</button>
+   <button class="b-map" style="margin:0" onclick="resumeMap('${m.name}',false)">Retomar desde pose dada</button>`:''}
    <button class="b-stop" style="margin:0" onclick="if(confirm('¿Mover ${m.name} a la papelera?'))act('delete_map','${m.name}').then(listMaps)">🗑️</button>
    </div>
    <small>⬇️ ${m.ficheros.map(e=>`<a style="color:#8ab4ff" href="/download?name=${m.name}&ext=${e}" download>${e}</a>`).join(' · ')}</small>
   </div>`).join('')||'<small>No hay mapas guardados.</small>';
+}
+function resumeMap(name, first){
+ let pose=null;
+ if(!first){
+  const value=prompt('Pose aproximada en el mapa guardado: x y rumbo (m, m, grados). Separa con espacios.');
+  if(value===null)return;
+  const fields=value.trim().split(/\\s+/).map(s=>s.replace(',','.'));
+  const numbers=fields.map(Number);
+  if(fields.length!==3||!fields.every(s=>s.length>0)||!numbers.every(Number.isFinite)){
+   alert('Indica tres números finitos: x y rumbo.'); return;
+  }
+  pose={x:numbers[0],y:numbers[1],yaw_deg:numbers[2]};
+ }
+ const where=first?'El robot debe estar en la posición y orientación del primer nodo.':
+   `Pose en el mapa guardado: ${pose.x} m, ${pose.y} m, ${pose.yaw_deg}°.`;
+ if(confirm(`¿Sustituir la sesión de mapeo en memoria por ${name}? Guarda primero el trabajo que quieras conservar. Mantén el robot quieto. ${where}`)){
+  act('resume_map',JSON.stringify({name,inicio:first?'primer_nodo':'pose_dada',pose,confirmacion:name}));
+ }
 }
 function showMap(n){
  document.getElementById('mapimg').innerHTML='<img src="/map.png?name='+n+'&t='+Date.now()+'">';
@@ -511,7 +541,8 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 code, out = do_action(req.get("action", ""), req.get("arg", ""))
             self._send(200, json.dumps({"ok": code == 0, "out": out,
-                                        "parcial": code == map_versions.PARCIAL},
+                                        "parcial": code == map_versions.PARCIAL,
+                                        "pendiente": code == map_versions.PENDIENTE},
                                        ensure_ascii=False), "application/json; charset=utf-8")
         except Exception as e:  # noqa: BLE001 — el panel nunca debe caerse
             self._send(200, json.dumps({"ok": False, "out": "error: %s" % e},
