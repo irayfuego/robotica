@@ -66,11 +66,12 @@ EMOTION_MAP = {
 
 # Default seconds without an emotion update before auto-resetting to neutral
 _EMOTION_TIMEOUT = 8.0
+_EYES_ONLY_MAX_FPS = 15
 
 
 class RobotEyesNode(Node if HAS_ROS else object):
 
-    def __init__(self):
+    def __init__(self, *, eyes_only=False):
         if HAS_ROS:
             super().__init__('robot_eyes_node')
             self._declare_params()
@@ -96,13 +97,19 @@ class RobotEyesNode(Node if HAS_ROS else object):
             tts_local  = False
             tilt_swap  = False
 
+        self._eyes_only       = eyes_only
+        self._last_frame_state = None
+        self._display_retry_at = 0.0
+        if eyes_only:
+            fps = min(_EYES_ONLY_MAX_FPS, max(1, fps))
+
         self._fps             = fps
         self._sim_mode        = sim_mode
         self._auto_idle       = auto_idle
         self._emotion_timeout = emo_tout
         self._tts_voice       = tts_voice
         self._tts_speed       = str(tts_speed)
-        self._tts_local       = tts_local  # play espeak-ng on the Pi's own audio out
+        self._tts_local       = tts_local and not eyes_only  # play espeak-ng on the Pi's own audio out
         self._tilt_swap       = bool(tilt_swap)
         self._tts_lock        = threading.Lock()
         self._tts_proc        = None   # current espeak-ng subprocess
@@ -138,6 +145,8 @@ class RobotEyesNode(Node if HAS_ROS else object):
                 self._ready = True
             except Exception as e:
                 self._log_error('Display init failed: %s' % e)
+                if eyes_only:
+                    self._display_retry_at = time.monotonic() + 1.0
         else:
             self._ready = True
             self._log_info('Running in simulation mode -- no real displays.')
@@ -155,7 +164,8 @@ class RobotEyesNode(Node if HAS_ROS else object):
             self.create_subscription(Point,     '/robot_eyes/face_position', self._cb_face,       10)
             self.create_subscription(Float32,   '/robot_eyes/pupil_size',    self._cb_pupil,      10)
             self.create_subscription(ColorRGBA, '/robot_eyes/iris_color',    self._cb_iris_color, 10)
-            self.create_subscription(String,    '/robot/say',                self._cb_say,        10)
+            if not eyes_only:
+                self.create_subscription(String, '/robot/say', self._cb_say, 10)
 
             self.create_service(Trigger, '/robot_eyes/play_behavior', self._srv_play)
 
@@ -348,21 +358,12 @@ class RobotEyesNode(Node if HAS_ROS else object):
 
     def _display_loop(self):
         dt = 1.0 / self._fps
+        frame_clock = time.monotonic if self._eyes_only else time.time
         while self._running:
-            t0  = time.time()
-            now = t0
+            t0  = frame_clock()
+            now = time.time()
 
-            left_state, right_state = self._engine.get_states()
-            # mirror flips the lid tilt so the inner corners of both eyes
-            # face each other (angry "V", sad droop)
-            left_img  = self._renderer.render(left_state,  mirror=self._tilt_swap)
-            right_img = self._renderer.render(right_state, mirror=not self._tilt_swap)
-
-            if self._display and self._ready:
-                try:
-                    self._display.update(left_img, right_img)
-                except Exception as e:
-                    print('[ERR] Display update: %s' % e)
+            self._draw_frame()
 
             if self._auto_idle:
                 # Idle gaze movements (separate from blink; blink handled in engine)
@@ -380,14 +381,54 @@ class RobotEyesNode(Node if HAS_ROS else object):
                     self._engine.set_base_expression(self._neutral_state)
                     self._engine.play(self._make_neutral_anim())
 
-            elapsed = time.time() - t0
+            elapsed = frame_clock() - t0
             sleep_t = dt - elapsed
             if sleep_t > 0:
                 time.sleep(sleep_t)
 
+    def _draw_frame(self):
+        if self._eyes_only and self._display and not self._ready:
+            if time.monotonic() < self._display_retry_at:
+                return
+            try:
+                self._display.cleanup()
+                self._display.begin()
+            except Exception as exc:
+                self._display_retry_at = time.monotonic() + 1.0
+                self._log_error('Display init retry failed: %s' % exc)
+                return
+            self._ready = True
+            if HAS_ROS:
+                ready_msg = Bool(); ready_msg.data = True
+                self._pub_ready.publish(ready_msg)
+
+        states = self._engine.get_states()
+        if self._eyes_only and states == self._last_frame_state:
+            # The renderer uses time directly for animated overlays and spirals.
+            if not any(state.overlay or state.pupil_style == 'spiral' for state in states):
+                return
+
+        # Mirror lid tilt so that both inner corners move together.
+        left_img = self._renderer.render(states[0], mirror=self._tilt_swap)
+        right_img = self._renderer.render(states[1], mirror=not self._tilt_swap)
+
+        if self._display and self._ready:
+            try:
+                self._display.update(left_img, right_img, skip_unchanged=self._eyes_only)
+            except Exception as exc:
+                print('[ERR] Display update: %s' % exc)
+                # Repaint on the next tick, even if the state returns to the last frame.
+                self._last_frame_state = None
+                return
+
+        if self._eyes_only:
+            self._last_frame_state = states
+
     def shutdown(self):
         self._running = False
         self._engine.stop()
+        if self._eyes_only:
+            self._display_thread.join()
         if self._display:
             self._display.cleanup()
         self._log_info('RobotEyes shutdown complete.')

@@ -5,6 +5,7 @@ Lanza robot_eyes_node, huskylens_gaze_bridge, huskylens_tts_node y
 voice_command_node en el mismo proceso usando MultiThreadedExecutor.
 Los parametros se cargan desde config/robot_eyes_params.yaml via --params-file.
 """
+import argparse
 import os
 import sys
 
@@ -22,14 +23,23 @@ sys.path.insert(0, "/home/mimavi/robotica_ws/install/robot_eyes/lib/python3.12/s
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from robot_eyes.ros_node import RobotEyesNode
-from robot_eyes.huskylens_gaze_bridge import HuskyLensGazeBridge
-from robot_eyes.huskylens_tts_node import HuskyLensTtsNode
-from robot_eyes.voice_command_node import VoiceCommandNode
 
 PARAMS_FILE = "/home/mimavi/robotica_ws/src/robot_eyes/config/robot_eyes_params.yaml"
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--eyes-only", action="store_true",
+                        help="Lanza solo los ojos con un máximo de 15 FPS")
+    args = parser.parse_args(argv)
+    if args.eyes_only:
+        _run_eyes_only()
+        return
+
+    from robot_eyes.huskylens_gaze_bridge import HuskyLensGazeBridge
+    from robot_eyes.huskylens_tts_node import HuskyLensTtsNode
+    from robot_eyes.voice_command_node import VoiceCommandNode
+
     rclpy.init(args=["--ros-args", "--params-file", PARAMS_FILE])
 
     eyes_node    = RobotEyesNode()
@@ -56,6 +66,25 @@ def main():
         tts_node.destroy_node()
         voice_node.destroy_node()
         rclpy.shutdown()
+
+
+def _run_eyes_only():
+    rclpy.init(args=["--ros-args", "--params-file", PARAMS_FILE])
+    node = None
+    try:
+        node = RobotEyesNode(eyes_only=True)
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            if node is not None:
+                try:
+                    node.shutdown()
+                finally:
+                    node.destroy_node()
+        finally:
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

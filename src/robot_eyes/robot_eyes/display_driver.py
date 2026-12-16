@@ -16,6 +16,7 @@ Wiring (default):
 import time
 import struct
 import logging
+from contextlib import ExitStack
 from typing import Optional
 from PIL import Image
 import numpy as np
@@ -47,6 +48,7 @@ class GC9A01:
         self._bl = bl_pin
         self._rotation = rotation
         self._gpio = gpio
+        self._last_pixels = None
 
     def begin(self, skip_hw_reset: bool = False):
         """Initialize the display.
@@ -134,7 +136,7 @@ class GC9A01:
         self._data([y0>>8, y0&0xFF, y1>>8, y1&0xFF])
         self._command(_GC9A01_RAMWR)
 
-    def display_image(self, image: Image.Image):
+    def display_image(self, image: Image.Image, *, skip_unchanged=False):
         """Send a PIL Image (RGB 240x240) to the display via RGB565."""
         if image.size != (DISPLAY_WIDTH, DISPLAY_HEIGHT):
             image = image.resize((DISPLAY_WIDTH, DISPLAY_HEIGHT))
@@ -146,11 +148,17 @@ class GC9A01:
         b = arr[:,:,2].astype(np.uint16)
         rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
         pixel_bytes = rgb565.byteswap().tobytes()
+        if skip_unchanged and pixel_bytes == self._last_pixels:
+            return
+        self._last_pixels = None
         self.set_window(0, 0, DISPLAY_WIDTH-1, DISPLAY_HEIGHT-1)
         self._data(pixel_bytes)
+        if skip_unchanged:
+            self._last_pixels = pixel_bytes
 
     def fill(self, color: tuple):
         """Fill display with a solid RGB color."""
+        self._last_pixels = None
         r, g, b = color
         c16 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
         c_bytes = struct.pack(">H", c16) * (DISPLAY_WIDTH * DISPLAY_HEIGHT)
@@ -244,22 +252,25 @@ class DualDisplayController:
         self._right.begin(skip_hw_reset=True)
         logger.info("Both displays initialized.")
 
-    def update(self, left_image: Image.Image, right_image: Image.Image):
+    def update(self, left_image: Image.Image, right_image: Image.Image, *, skip_unchanged=False):
         """Push new frames to both displays."""
-        self._left.display_image(left_image)
-        self._right.display_image(right_image)
+        self._left.display_image(left_image, skip_unchanged=skip_unchanged)
+        self._right.display_image(right_image, skip_unchanged=skip_unchanged)
 
     def fill_both(self, color=(0, 0, 0)):
         self._left.fill(color)
         self._right.fill(color)
 
     def cleanup(self):
-        if self._left:
-            self._left.cleanup()
-        if self._spi_left:
-            self._spi_left.close()
-        if self._spi_right:
-            self._spi_right.close()
-        if self._gpio:
-            self._gpio.cleanup()
+        with ExitStack() as cleanup:
+            if self._gpio is not None:
+                cleanup.callback(self._gpio.cleanup)
+            if self._spi_right is not None:
+                cleanup.callback(self._spi_right.close)
+            if self._spi_left is not None:
+                cleanup.callback(self._spi_left.close)
+            if self._left is not None:
+                cleanup.callback(self._left.cleanup)
+            self._left = self._right = None
+            self._spi_left = self._spi_right = self._gpio = None
         logger.info("Display controller cleaned up.")
