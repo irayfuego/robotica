@@ -1,0 +1,4 @@
+# /dev/gpiomem para el grupo dialout: RPi.GPIO (pantallas de los ojos) lo
+# necesita sin ser root. En Ubuntu 24.04 viene como root:root 0600 y la
+# libreria cae a /dev/mem ("No access to /dev/mem. Try running as root!").
+KERNEL=="gpiomem", GROUP="dialout", MODE="0660"

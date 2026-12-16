@@ -21,7 +21,7 @@ os.environ.pop("ROS_LOCALHOST_ONLY", None)
 sys.path.insert(0, "/home/mimavi/robotica_ws/install/robot_eyes/lib/python3.12/site-packages")
 
 import rclpy
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from robot_eyes.ros_node import RobotEyesNode
 
 PARAMS_FILE = "/home/mimavi/robotica_ws/src/robot_eyes/config/robot_eyes_params.yaml"
@@ -55,8 +55,8 @@ def main(argv=None):
 
     try:
         executor.spin()
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass  # Ctrl+C o SIGTERM de systemd
     finally:
         eyes_node.shutdown()
         tts_node.shutdown()
@@ -65,7 +65,7 @@ def main(argv=None):
         bridge_node.destroy_node()
         tts_node.destroy_node()
         voice_node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 def _run_eyes_only():
@@ -74,8 +74,8 @@ def _run_eyes_only():
     try:
         node = RobotEyesNode(eyes_only=True)
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass  # Ctrl+C o SIGTERM
     finally:
         try:
             if node is not None:

@@ -527,6 +527,13 @@ if ! cmp -s "${DEPLOY_DIR}/udev/sc_mini.rules" /etc/udev/rules.d/sc_mini.rules 2
 else
     ok "udev: regla ya instalada"
 fi
+if ! cmp -s "${DEPLOY_DIR}/udev/gpiomem.rules" /etc/udev/rules.d/99-gpiomem.rules 2>/dev/null; then
+    sudo install -m 0644 "${DEPLOY_DIR}/udev/gpiomem.rules" /etc/udev/rules.d/99-gpiomem.rules
+    sudo udevadm control --reload-rules && sudo udevadm trigger /dev/gpiomem
+    ok "udev: /dev/gpiomem para dialout (pantallas de los ojos) instalado"
+else
+    ok "udev: regla gpiomem ya instalada"
+fi
 
 # sudo sin password SOLO para lo que usan robot_start.sh y el panel (sudo -n ...)
 SUDOERS_DST="/etc/sudoers.d/robot-mimavi"
