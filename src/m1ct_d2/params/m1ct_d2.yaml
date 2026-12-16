@@ -16,3 +16,7 @@ m1ct_d2_node:
     min_range: 0.05
     frequency: 10.0
     version: 4
+    # Solo con acquisition_timing:=true (lidar_deskew en mapeo). Medido en el
+    # carton el 2026-12-16 frente al giroscopio: con 0 el sello quedaba 24 ms
+    # adelantado (-30 a -18 ms). Negativo = retrasa el sello.
+    acquisition_delay_ms: -24.0
