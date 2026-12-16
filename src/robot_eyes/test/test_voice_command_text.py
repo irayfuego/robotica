@@ -18,7 +18,7 @@ class VoiceTest(unittest.TestCase):
             node
             for node in tree.body
             if (isinstance(node, ast.Assign)
-                and any(isinstance(target, ast.Name) and target.id == "DEFAULT_RULES"
+                and any(isinstance(target, ast.Name) and target.id in {"DEFAULT_RULES", "_FURBI"}
                         for target in node.targets))
             or getattr(node, "name", "") in {"normalize", "VoiceCommandNode"}
         ]
@@ -99,7 +99,11 @@ class VoiceTest(unittest.TestCase):
         for text in ("quita la voz de furbi", "deja de hablar como furbi",
                      "Robot, desactiva el modo Furby", "no hables como un furbi",
                      "Deja de hablar como un Furby", "¡QUITA LA VOZ DE FURBY!",
-                     "no pongas la voz de furbi", "habla normal"):
+                     "no pongas la voz de furbi", "habla normal",
+                     # Transcripciones reales de Vosk (prueba del 2026-12-16)
+                     "quite la voz de four vi", "quita la voz de surubí",
+                     "Quítame la voz de furbi", "apaga la voz de fur vi",
+                     "Robot, quite el modo four bi"):
             with self.subTest(text=text):
                 self.published.clear()
                 self.node._dispatch(text)
@@ -108,7 +112,8 @@ class VoiceTest(unittest.TestCase):
 
     def test_legacy_voice_aliases(self):
         for text in ("furbi", "ahora habla como un furby", "pon voz de juguete",
-                     "voz aguda", "four vi", "sur vi", "fur vi"):
+                     "voz aguda", "four vi", "sur vi", "fur vi",
+                     "pon la voz de four bi", "habla como un surubí"):
             with self.subTest(text=text):
                 self.published.clear()
                 self.node._dispatch(text)

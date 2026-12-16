@@ -80,24 +80,31 @@ from .huskylens_tts_node import McpSseClient
 # Se evaluan EN ORDEN y gana la primera que casa: las claves mas especificas
 # ('parpadea dos veces', 'mira a la izquierda') van ANTES que las genericas
 # ('parpadea', 'mira alrededor'). Claves sin tildes (el texto se normaliza).
+# Como transcribe Vosk-es «furbi» en la practica (prueba real 2026-12-16:
+# «quite la voz de four vi», «quita la voz de surubi»).
+_FURBI = ('furbi', 'furby', 'four vi', 'four bi', 'fur vi', 'sur vi', 'furvi', 'surubi')
+
 DEFAULT_RULES = [
     # ---- modo de voz (antes que nada para que no case con otra regla) -------
+    # «quita/quite/quitame/apaga… la voz de <lo que sea>» vuelve a la voz
+    # normal aunque Vosk destroce «furbi»: la unica voz especial es Furbi.
     {'keys': ['habla normal', 'voz normal', 'tu voz normal', 'voz de robot'] + [
+        f'{verbo} la voz de'
+        for verbo in ('quita', 'quite', 'quitar', 'quitame', 'quitale', 'desactiva',
+                      'apaga', 'no uses', 'no pongas')
+    ] + [
         f'{orden} {mascota}'
-        for orden in ('quita el', 'quita la voz de', 'quita voz de', 'quita el modo',
-                      'desactiva el modo', 'desactiva la voz de', 'deja de hablar como', 'deja de hablar como un',
-                      'no hables como', 'no hables como un', 'no uses la voz de',
-                      'no pongas la voz de')
-        for mascota in ('furbi', 'furby')
+        for orden in ('quita el', 'quite el', 'quita voz de', 'quita el modo', 'quite el modo',
+                      'desactiva el modo', 'apaga el modo', 'deja de hablar como',
+                      'deja de hablar como un', 'no hables como', 'no hables como un')
+        for mascota in _FURBI
     ], 'voice_mode': 'normal', 'emotion': 'happy',
      'say': 'Vale, vuelvo a mi voz de siempre.'},
     # Las desactivaciones completas de arriba tienen prioridad sobre «furbi».
-    # En espanol "furby" se pronuncia "furbi", que Vosk-es SI transcribe bien.
-    # Se mantienen variantes fonericas ("four vi", "sur vi") y un par de
-    # disparadores en espanol fiables ("voz de juguete", "voz aguda").
-    {'keys': ['furbi', 'voz de furbi', 'modo furbi', 'habla como un furbi',
-              'como un furbi', 'furby', 'voz de furby',
-              'voz de juguete', 'voz aguda', 'four vi', 'sur vi', 'fur vi'],
+    # Variantes foneticas de Vosk y un par de disparadores en espanol fiables
+    # ("voz de juguete", "voz aguda").
+    {'keys': ['voz de furbi', 'modo furbi', 'habla como un furbi', 'como un furbi',
+              'voz de furby', 'voz de juguete', 'voz aguda'] + list(_FURBI),
      'voice_mode': 'furby', 'emotion': 'happy', 'say': 'Vale! Hablo como un Furbi!'},
 
     # ---- utilidades del sistema (offline; 'action' ejecuta logica) ---------
