@@ -50,14 +50,19 @@ slam_toolbox:
     use_scan_matching:       true
     use_scan_barycenter:     true
     minimum_travel_distance: 0.15       # [m] mover este mínimo antes de procesar nuevo scan
-    minimum_travel_heading: 0.15       # [rad] ~28.6°
+    minimum_travel_heading: 0.15       # [rad] ~8.6°
+    # Sin esto slam_toolbox solo mira la DISTANCIA antes de procesar un scan:
+    # al girar sobre si mismo no procesaba ninguno y el rumbo dependia solo del
+    # gyro. Prueba del carton 2026-12-16 con el gyro estropeado a proposito
+    # (+5.1 %): SLAM -0.4 %. Con el gyro bien: gyro +0.04 %, SLAM -0.17 %.
+    check_min_dist_and_heading_precisely: true
     scan_buffer_size:        20
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.15
     distance_variance_penalty: 0.8
     angle_variance_penalty:  1.5
     fine_search_angle_offset: 0.00349  # [rad] ~0.2°
-    coarse_search_angle_offset: 0.175  # [rad] ~20°
+    coarse_search_angle_offset: 0.175  # [rad] ~10° (±)
     coarse_angle_resolution:  0.0349   # [rad] ~2°
     minimum_angle_penalty:    0.9
     minimum_distance_penalty: 0.5
