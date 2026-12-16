@@ -100,7 +100,7 @@ class RobotEyesNode(Node if HAS_ROS else object):
         self._eyes_only       = eyes_only
         self._last_frame_state = None
         self._display_retry_at = 0.0
-        self._display_retry_delay = 1.0   # se dobla en cada fallo, hasta 30 s
+        self._display_retry_delay = 1.0   # 1, 2, 4... s entre reintentos, hasta 30 s
         if eyes_only:
             fps = min(_EYES_ONLY_MAX_FPS, max(1, fps))
 
@@ -395,10 +395,10 @@ class RobotEyesNode(Node if HAS_ROS else object):
                 self._display.cleanup()
                 self._display.begin()
             except Exception as exc:
-                self._display_retry_delay = min(30.0, self._display_retry_delay * 2.0)
                 self._display_retry_at = time.monotonic() + self._display_retry_delay
                 self._log_error('Display init retry failed (siguiente en %.0f s): %s'
                                 % (self._display_retry_delay, exc))
+                self._display_retry_delay = min(30.0, self._display_retry_delay * 2.0)
                 return
             self._ready = True
             if HAS_ROS:

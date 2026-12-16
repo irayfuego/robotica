@@ -21,7 +21,12 @@ os.environ.pop("ROS_LOCALHOST_ONLY", None)
 sys.path.insert(0, "/home/mimavi/robotica_ws/install/robot_eyes/lib/python3.12/site-packages")
 
 import rclpy
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import MultiThreadedExecutor
+try:
+    from rclpy.executors import ExternalShutdownException
+except ImportError:  # rclpy simulado en las pruebas offline
+    class ExternalShutdownException(Exception):
+        pass
 from robot_eyes.ros_node import RobotEyesNode
 
 PARAMS_FILE = "/home/mimavi/robotica_ws/src/robot_eyes/config/robot_eyes_params.yaml"

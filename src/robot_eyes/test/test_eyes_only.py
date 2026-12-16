@@ -19,6 +19,7 @@ class EyesOnlyTests(unittest.TestCase):
         node._eyes_only = True
         node._ready = True
         node._display_retry_at = 0.0
+        node._display_retry_delay = 1.0
         node._last_frame_state = None
         node._tilt_swap = False
         node._display = Mock()
@@ -149,4 +150,4 @@ class EyesOnlyTests(unittest.TestCase):
             factory.assert_called_once_with()
             self.assertEqual(executor.add_node.call_args_list, [call(n) for n in [node] + other_nodes])
             executor.spin.assert_called_once()
-            ros.shutdown.assert_called_once()
+            ros.try_shutdown.assert_called_once()
