@@ -544,7 +544,7 @@ fi
 # --------------------------------------------------------------------------- #
 paso "Scripts del HOME, .bashrc y servicios systemd"
 for f in robot_start.sh robot_motors.sh robot_test.sh build_lidar.sh \
-         robot_panel.py panel_pub.py joy_test.py motor_twitch.py; do
+         robot_panel.py map_versions.py panel_pub.py joy_test.py motor_twitch.py; do
     install -m 0755 "${DEPLOY_DIR}/scripts/${f}" "${ROBOT_HOME}/${f}"
 done
 ln -sf "${WS_DIR}/src/robot_eyes/scripts/launch_eyes.py" "${ROBOT_HOME}/launch_eyes.py"

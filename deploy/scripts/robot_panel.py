@@ -18,6 +18,8 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import map_versions  # guardado de mapas por versiones (misma carpeta que este script)
+
 # Entorno ROS 2 (en el Pi). Va antes de importar/lanzar nada de ROS.
 os.environ.setdefault("ROS_DOMAIN_ID", "0")
 # Descubrimiento solo local con perfil Fast DDS (SHM + UDP en 127.0.0.1); ver deploy/config/fastdds_local.xml.
@@ -135,17 +137,8 @@ def slam_preset(name):
 
 
 def maps_list():
-    items = []
-    active = get_active_map()
-    if os.path.isdir(MAPS_DIR):
-        for f in sorted(os.listdir(MAPS_DIR)):
-            if f.endswith(".yaml") and f != "dummy.yaml":
-                name = f[:-5]
-                pgm = os.path.join(MAPS_DIR, name + ".pgm")
-                kb = os.path.getsize(pgm) // 1024 if os.path.exists(pgm) else 0
-                items.append({"name": name, "kb": kb,
-                              "activo": os.path.join(MAPS_DIR, f) == active})
-    return items
+    """Versiones (con estado/grafo) y mapas planos antiguos."""
+    return map_versions.list_maps(MAPS_DIR, get_active_map())
 
 
 def decode_throttled():
@@ -248,11 +241,21 @@ def do_action(action, arg):
         code, out = sh("sudo -n systemctl restart robot-bringup.service", 90)
         return code, "Modo '%s' aplicado. Espera ~25s y reconecta Foxglove.\n%s" % (MODES[arg], out)
     if action == "save_map":
-        name = "".join(c for c in (arg or "casa") if c.isalnum() or c in "-_") or "casa"
-        return sh("mkdir -p %s && source /opt/ros/jazzy/setup.bash && "
-                  "source %s/install/setup.bash && "
-                  "timeout 40 ros2 run nav2_map_server map_saver_cli -f %s/%s 2>&1 | tail -3 && "
-                  "ls -la %s/%s.*" % (MAPS_DIR, WS, MAPS_DIR, name, MAPS_DIR, name), 60)
+        label, note = arg or "", ""
+        if label.startswith("{"):
+            try:
+                p = json.loads(label)
+                label, note = p.get("label", ""), p.get("nota", "")
+            except ValueError:
+                return 1, "parametros de guardado invalidos"
+        return map_versions.save_version(MAPS_DIR, label, note, map_versions.make_ros_runner(WS),
+                                         mode=get_mode())
+    if action == "map_note":
+        try:
+            p = json.loads(arg)
+            return map_versions.set_note(MAPS_DIR, p["name"], p.get("nota", ""))
+        except (KeyError, ValueError) as e:
+            return 1, "parametros de nota invalidos: %s" % e
     if action == "stop_robot":
         return sh("sudo -n systemctl stop robot-bringup.service && echo 'Robot PARADO.'", 60)
     if action == "set_speeds":
@@ -266,20 +269,9 @@ def do_action(action, arg):
     if action == "maps_list":
         return 0, json.dumps(maps_list(), ensure_ascii=False, indent=1)
     if action == "set_active_map":
-        y = os.path.join(MAPS_DIR, arg + ".yaml")
-        if not os.path.exists(y):
-            return 1, "no existe %s" % y
-        open(MAP_FILE, "w").write(y + "\n")
-        return 0, ("Mapa activo para navegacion: %s. Se usara la proxima vez que "
-                   "entres (o reinicies) el modo Navegación." % arg)
+        return map_versions.activate(MAPS_DIR, arg, MAP_FILE)
     if action == "delete_map":
-        y = os.path.join(MAPS_DIR, arg + ".yaml")
-        if not os.path.exists(y):
-            return 1, "no existe %s" % y
-        if y == get_active_map():
-            return 1, "es el mapa ACTIVO de navegacion; activa otro antes de borrarlo"
-        return sh("rm -f %s/%s.yaml %s/%s.pgm && echo 'Mapa %s borrado.'"
-                  % (MAPS_DIR, arg, MAPS_DIR, arg, arg), 10)
+        return map_versions.delete(MAPS_DIR, arg, get_active_map())
     if action == "motor_test":
         return sh("source /opt/ros/jazzy/setup.bash && source %s/install/setup.bash && "
                   "timeout 20 python3 /home/mimavi/motor_twitch.py" % WS, 30)
@@ -373,8 +365,10 @@ PAGE = """<!DOCTYPE html>
 </details>
 
 <details><summary>💾 Mapas</summary>
- <input id="mapname" placeholder="nombre del mapa (por defecto: casa)">
- <button class="b-save" onclick="act('save_map',document.getElementById('mapname').value)">💾 Guardar mapa actual</button>
+ <input id="mapname" placeholder="etiqueta de la versión (por defecto: casa)">
+ <input id="mapnote" placeholder="nota opcional: zonas cubiertas (salón, pasillo…)">
+ <button class="b-save" onclick="act('save_map',JSON.stringify({label:document.getElementById('mapname').value,nota:document.getElementById('mapnote').value}))">💾 Guardar nueva versión del mapa</button>
+ <small>Cada guardado crea una versión nueva (nunca sobrescribe) con mapa de navegación + grafo de SLAM.</small>
  <button class="b-info" onclick="listMaps()">📃 Listar mapas</button>
  <div id="maps"></div>
  <div id="mapimg"></div>
@@ -425,7 +419,7 @@ async function act(a, arg){
   const r=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({action:a,arg:arg||''})});
   const j=await r.json();
-  o.textContent=(j.ok?'✅ ':'❌ ')+j.out;
+  o.textContent=(j.ok?'✅ ':(j.parcial?'⚠️ ':'❌ '))+j.out;
   if(a==='status'&&j.ok){try{
     const s=JSON.parse(j.out), sp=s.velocidades.match(/[\\d.]+/g);
     if(sp){['v','vt','w','wt'].forEach((id,i)=>document.getElementById(id).value=sp[i]);}
@@ -441,21 +435,16 @@ async function listMaps(){
  const j=await r.json();
  if(!j.ok){o.textContent='❌ '+j.out;return}
  const maps=JSON.parse(j.out); o.textContent='✅ '+maps.length+' mapa(s)';
- d.innerHTML=maps.map(m=>`<div class="row" style="align-items:center;margin:4px 0">
-   <span style="flex:2">${m.activo?'⭐':'·'} <b>${m.name}</b> <small>${m.kb} KB</small></span>
+ d.innerHTML=maps.map(m=>`<div style="margin:8px 0;padding:6px 0;border-top:1px solid #333">
+   <div>${m.activo?'⭐':'·'} <b>${m.name}</b> <small>${m.kb} KB${m.tipo==='plano'?' · mapa antiguo':''}</small></div>
+   ${m.tipo==='version'?`<small>${m.estado==='completo'?'✅ completo':'⚠️ parcial'} · grafo ${m.grafo?'sí (reanudable)':'NO (no reanudable)'}${m.nota?' · '+m.nota.replace(/[<>&]/g,''):''}</small>`:''}
+   <div class="row" style="align-items:center;margin:4px 0">
    <button class="b-info" style="margin:0" onclick="showMap('${m.name}')">👁️</button>
-   <button class="b-info" style="margin:0" onclick="dlMap('${m.name}')">⬇️</button>
    <button class="b-nav" style="margin:0" onclick="act('set_active_map','${m.name}').then(listMaps)">Usar</button>
-   <button class="b-stop" style="margin:0" onclick="if(confirm('¿Borrar ${m.name}?'))act('delete_map','${m.name}').then(listMaps)">🗑️</button>
+   <button class="b-stop" style="margin:0" onclick="if(confirm('¿Mover ${m.name} a la papelera?'))act('delete_map','${m.name}').then(listMaps)">🗑️</button>
+   </div>
+   <small>⬇️ ${m.ficheros.map(e=>`<a style="color:#8ab4ff" href="/download?name=${m.name}&ext=${e}" download>${e}</a>`).join(' · ')}</small>
   </div>`).join('')||'<small>No hay mapas guardados.</small>';
-}
-function dlMap(n){
- // descarga los dos ficheros del mapa (pgm + yaml)
- ['pgm','yaml'].forEach((ext,i)=>setTimeout(()=>{
-   const a=document.createElement('a');
-   a.href='/download?name='+n+'&ext='+ext; a.download=n+'.'+ext;
-   document.body.appendChild(a); a.click(); a.remove();
- }, i*600));
 }
 function showMap(n){
  document.getElementById('mapimg').innerHTML='<img src="/map.png?name='+n+'&t='+Date.now()+'">';
@@ -481,25 +470,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE, "text/html; charset=utf-8")
         elif u.path == "/download":
             q = parse_qs(u.query)
-            name = "".join(c for c in q.get("name", [""])[0] if c.isalnum() or c in "-_")
+            name = q.get("name", [""])[0]
             ext = q.get("ext", [""])[0]
-            path = os.path.join(MAPS_DIR, "%s.%s" % (name, ext))
-            if ext not in ("pgm", "yaml") or not name or not os.path.exists(path):
+            path = map_versions.file_path(MAPS_DIR, name, ext)
+            if not path:
                 self._send(404, "no existe", "text/plain; charset=utf-8")
                 return
+            fname = os.path.basename(path)
+            if fname == "info.json":
+                fname = name + "_info.json"
             with open(path, "rb") as f:
                 data = f.read()
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition",
-                             'attachment; filename="%s.%s"' % (name, ext))
+                             'attachment; filename="%s"' % fname)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
         elif u.path == "/map.png":
-            name = "".join(c for c in parse_qs(u.query).get("name", ["casa"])[0]
-                           if c.isalnum() or c in "-_")
-            pgm = os.path.join(MAPS_DIR, name + ".pgm")
+            name = parse_qs(u.query).get("name", ["casa"])[0]
+            pgm = map_versions.file_path(MAPS_DIR, name, "pgm")
+            if not pgm:
+                self._send(404, "no existe", "text/plain; charset=utf-8")
+                return
             try:
                 self._send(200, pgm_to_png(pgm), "image/png")
             except Exception as e:  # noqa: BLE001
@@ -516,7 +510,8 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n) or b"{}")
             with _lock:
                 code, out = do_action(req.get("action", ""), req.get("arg", ""))
-            self._send(200, json.dumps({"ok": code == 0, "out": out},
+            self._send(200, json.dumps({"ok": code == 0, "out": out,
+                                        "parcial": code == map_versions.PARCIAL},
                                        ensure_ascii=False), "application/json; charset=utf-8")
         except Exception as e:  # noqa: BLE001 — el panel nunca debe caerse
             self._send(200, json.dumps({"ok": False, "out": "error: %s" % e},
