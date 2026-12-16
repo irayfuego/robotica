@@ -24,6 +24,6 @@ setup(
     description='Bringup principal del robot Mecanum con Nav2 y SLAM',
     license='MIT',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': ['lidar_deskew = robotica_bringup.lidar_deskew:main'],
     },
 )

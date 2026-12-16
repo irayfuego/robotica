@@ -19,8 +19,10 @@ mantenerlo ligero; si el mapa sale distorsionado en los giros, anadir EKF/IMU.
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -41,10 +43,29 @@ def generate_launch_description():
             os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')))
 
     # 2. LIDAR (publica /scan)
+    #    lidar_deskew:=true -> el driver sella cada vuelta en su inicio y
+    #    publica /scan_raw; lidar_deskew la corrige con el giroscopio y publica
+    #    /scan con la geometria de siempre y el sello del centro de la vuelta
+    #    (retardo medido en el carton: ~65 ms; ver docs/COORDINACION.md).
+    deskew = LaunchConfiguration('lidar_deskew')
+    deskew_arg = DeclareLaunchArgument(
+        'lidar_deskew', default_value='false',
+        description='true: driver con sello de adquisicion + lidar_deskew -> /scan')
     lidar_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(lidar_dir, 'launch', 'lidar.launch.py')),
-        launch_arguments={'port': '/dev/sc_mini'}.items())
+        launch_arguments={
+            'port': '/dev/sc_mini',
+            'acquisition_timing': deskew,
+            'scan_topic': PythonExpression(
+                ["'/scan_raw' if '", deskew, "'.lower() == 'true' else '/scan'"]),
+        }.items())
+    deskew_node = Node(
+        package='robotica_bringup', executable='lidar_deskew',
+        name='lidar_deskew', output='screen',
+        condition=IfCondition(deskew),
+        parameters=[{'enabled': True, 'input_timing': 'first_ray'}],
+        remappings=[('/scan', '/scan_raw'), ('/scan_deskew', '/scan')])
 
     # 3. Teleop: joy_node + teleop_twist_joy -> /cmd_vel DIRECTO
     #    (sin twist_mux; en mapeo no hay Nav2 ni collision_monitor)
@@ -95,7 +116,8 @@ def generate_launch_description():
                      'num_threads': 2, 'send_buffer_limit': 10000000}])
 
     return LaunchDescription([
-        rrc_launch, lidar_launch,
+        deskew_arg,
+        rrc_launch, lidar_launch, deskew_node,
         joy_node, teleop_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,
         ekf_node, slam_launch, foxglove_bridge,
