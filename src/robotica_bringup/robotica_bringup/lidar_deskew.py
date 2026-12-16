@@ -155,6 +155,7 @@ def main(args=None):
             self.mounts = {}
             self.bad_mounts = set()
             self.imu = deque()
+            self.imu_rx = -math.inf  # reloj monótono de la última muestra IMU aceptada
             self.pending = deque()
             self.last_scan = 0.0
             self.last_warning = -math.inf
@@ -200,6 +201,7 @@ def main(args=None):
                 else:
                     return
             self.imu.append((t, w))
+            self.imu_rx = time.monotonic()
             while t - self.imu[0][0] > 4:
                 self.imu.popleft()
             self.flush()
@@ -242,9 +244,17 @@ def main(args=None):
                 except NeedImu as exc:
                     if time.monotonic() - queued < 0.35:
                         return
-                    self.warn(str(exc))
-                    self.pending.popleft()
-                    continue
+                    if ("laser_link" in self.mounts and not self.bad_mounts
+                            and time.monotonic() - self.imu_rx > 1.0):
+                        # Sin IMU (placa RRC apagada o desconectada): publicar la
+                        # vuelta reordenada y sin compensar, para que /scan no
+                        # desaparezca de SLAM ni de Foxglove.
+                        delta = [0.0] * len(times)
+                        self.warn("Sin IMU desde hace más de 1 s: /scan sale sin compensar el giro.")
+                    else:
+                        self.warn(str(exc))
+                        self.pending.popleft()
+                        continue
                 except ValueError as exc:
                     self.warn(str(exc))
                     self.pending.popleft()

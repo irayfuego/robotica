@@ -46,10 +46,12 @@ def generate_launch_description():
     #    lidar_deskew:=true -> el driver sella cada vuelta en su inicio y
     #    publica /scan_raw; lidar_deskew la corrige con el giroscopio y publica
     #    /scan con la geometria de siempre y el sello del centro de la vuelta
-    #    (retardo medido en el carton: ~65 ms; ver docs/COORDINACION.md).
+    #    (retardo medido en el carton: ~65 ms; con deskew queda en +6..+24 ms
+    #    y 0,5 grados de error; ver docs/COORDINACION.md). Activo por defecto;
+    #    lidar_deskew:=false vuelve al driver en modo normal.
     deskew = LaunchConfiguration('lidar_deskew')
     deskew_arg = DeclareLaunchArgument(
-        'lidar_deskew', default_value='false',
+        'lidar_deskew', default_value='true',
         description='true: driver con sello de adquisicion + lidar_deskew -> /scan')
     lidar_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
