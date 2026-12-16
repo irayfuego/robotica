@@ -430,9 +430,19 @@ class RobotEyesNode(Node if HAS_ROS else object):
     def shutdown(self):
         self._running = False
         self._engine.stop()
-        if self._eyes_only:
-            self._display_thread.join(timeout=2.0)  # no colgar si el SPI se bloquea
+        # Esperar a que el hilo de pantalla termine su fotograma (como mucho 2 s,
+        # por si el SPI se bloquea) para que no pinte encima del negro.
+        thread = getattr(self, '_display_thread', None)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
         if self._display:
+            if self._ready:
+                # La retroiluminacion va directa a VCC (bl_pin -1, GPIO18 es del
+                # I2S): sin esto las pantallas se quedan con el ultimo fotograma.
+                try:
+                    self._display.fill_both((0, 0, 0))
+                except Exception as e:
+                    self._log_error('No se pudieron poner en negro las pantallas: %s' % e)
             self._display.cleanup()
         self._log_info('RobotEyes shutdown complete.')
 

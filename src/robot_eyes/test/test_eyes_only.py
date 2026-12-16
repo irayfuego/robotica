@@ -28,6 +28,32 @@ class EyesOnlyTests(unittest.TestCase):
         node._renderer = Mock()
         return node
 
+    def test_shutdown_blanks_screens_before_cleanup(self):
+        for eyes_only in (True, False):
+            with self.subTest(eyes_only=eyes_only):
+                node = self.make_node()
+                node._eyes_only = eyes_only
+                node._display_thread = Mock()
+                with patch.object(node, "_log_info"):
+                    node.shutdown()
+                node._display_thread.join.assert_called_once_with(timeout=2.0)
+                self.assertEqual(node._display.mock_calls,
+                                 [call.fill_both((0, 0, 0)), call.cleanup()])
+                self.assertFalse(node._running)
+
+    def test_shutdown_skips_blank_when_display_never_started_or_fails(self):
+        node = self.make_node()
+        node._ready = False
+        with patch.object(node, "_log_info"):
+            node.shutdown()
+        self.assertEqual(node._display.mock_calls, [call.cleanup()])
+        node = self.make_node()
+        node._display.fill_both.side_effect = OSError("SPI")
+        with patch.object(node, "_log_info"), patch.object(node, "_log_error") as log_error:
+            node.shutdown()
+        node._display.cleanup.assert_called_once()
+        log_error.assert_called_once()
+
     def test_profile_caps_fps_and_disables_local_tts(self):
         with patch.object(ros_node, "HAS_ROS", False), patch.object(
             ros_node.AnimationEngine, "start"
