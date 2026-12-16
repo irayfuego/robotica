@@ -873,9 +873,32 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         return text.strip()
 
     # ------------------------------------------------------------------ NLU
+    # Saludos cortos que pueden ir antes de la wake-word ('oye robot ...').
+    # Sin ellos, 'robot' tiene que ser la primera palabra: asi 'el robot del
+    # taller' o 'hablemos de robotica' no abren la conversacion con el LLM.
+    _WAKE_GREETINGS = frozenset(('oye', 'hola', 'eh', 'ey', 'hey', 'mira',
+                                 'bueno', 'vale', 'buenas'))
+
+    def _wake_instruction(self, norm):
+        """Si la frase normalizada empieza por la wake-word, como mucho tras dos
+        saludos cortos, devuelve la instruccion sin ella (o la frase entera si
+        no queda nada). Si no va dirigida al robot, devuelve None."""
+        if not self._wake:
+            return None
+        words = norm.split()
+        wake = self._wake.split()
+        i = 0
+        while (i < 2 and i < len(words) and words[i] in self._WAKE_GREETINGS
+               and words[i:i + len(wake)] != wake):
+            i += 1
+        if words[i:i + len(wake)] != wake:
+            return None
+        return ' '.join(words[i + len(wake):]) or norm
+
     def _dispatch(self, text):
         """NLU hibrido para no malgastar la cuota de Gemini:
-          - Si el texto no empieza por el wake-word: SOLO reglas locales (gratis,
+          - Si el texto no empieza por el wake-word (se admite antes un saludo
+            corto: 'oye robot', 'hola robot'): SOLO reglas locales (gratis,
             offline). El robot sigue "siempre activo" para comandos basicos
             (ponte feliz, hola...) sin gastar ni una llamada al LLM.
           - Si empieza por el wake-word ('robot'): se manda la instruccion (sin la
@@ -886,17 +909,18 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         norm = normalize(text)
 
         # ¿La frase va dirigida al LLM? Dos vias:
-        #  - empieza por la wake-word ('robot ...'), o
+        #  - empieza por la wake-word ('robot ...', 'oye robot ...'), o
         #  - seguimos dentro de la ventana de conversacion (no hay que repetir
         #    'robot' en cada frase). Cada respuesta del LLM reinicia la ventana.
         in_conv = time.monotonic() < self._conv_until
         engaged = False
         instruction = norm
-        if self._wake and (norm == self._wake or norm.startswith(self._wake + ' ')):
+        wake_instruction = self._wake_instruction(norm)
+        if wake_instruction is not None:
             if not in_conv:
                 self._history = []          # arranca una conversacion nueva
             engaged = True
-            instruction = norm[len(self._wake):].strip() or norm
+            instruction = wake_instruction
         elif in_conv:
             engaged = True                  # charla en curso: frase directa
             instruction = norm

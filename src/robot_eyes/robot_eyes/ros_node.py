@@ -428,7 +428,7 @@ class RobotEyesNode(Node if HAS_ROS else object):
         self._running = False
         self._engine.stop()
         if self._eyes_only:
-            self._display_thread.join()
+            self._display_thread.join(timeout=2.0)  # no colgar si el SPI se bloquea
         if self._display:
             self._display.cleanup()
         self._log_info('RobotEyes shutdown complete.')

@@ -69,6 +69,24 @@ class VoiceTest(unittest.TestCase):
         self.node._dispatch("¿Y de Venus?")
         self.assertEqual(len(self.queries), 2)
 
+    def test_wake_after_short_greeting(self):
+        self.node._gemini = object()
+        self.node._dispatch("Oye robot, ¿qué hora es?")
+        self.assertEqual(self.queries, ["que hora es"])
+        self.node._conv_until = 0.0
+        self.node._dispatch("Hola, robot")
+        self.assertEqual(self.queries[-1], "hola robot")
+        self.node._conv_until = 0.0
+        self.node._dispatch("Bueno, vale, robot: cuéntame algo")
+        self.assertEqual(self.queries[-1], "cuentame algo")
+        self.node._conv_until = 0.0
+        for text in ("Oye, el robot del taller", "Hola a todos, robot",
+                     "Mira el robot", "Eh, eh, eh, robot", "Oye robótica"):
+            with self.subTest(text=text):
+                antes = len(self.queries)
+                self.node._dispatch(text)
+                self.assertEqual(len(self.queries), antes)
+
     def test_multiword_wake_has_token_boundary(self):
         self.node._gemini = object()
         self.node._wake = self.normalize("Óye robot")
