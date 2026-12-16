@@ -40,9 +40,11 @@ import datetime
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -80,6 +82,16 @@ from .huskylens_tts_node import McpSseClient
 # ('parpadea', 'mira alrededor'). Claves sin tildes (el texto se normaliza).
 DEFAULT_RULES = [
     # ---- modo de voz (antes que nada para que no case con otra regla) -------
+    {'keys': ['habla normal', 'voz normal', 'tu voz normal', 'voz de robot'] + [
+        f'{orden} {mascota}'
+        for orden in ('quita el', 'quita la voz de', 'quita voz de', 'quita el modo',
+                      'desactiva el modo', 'desactiva la voz de', 'deja de hablar como', 'deja de hablar como un',
+                      'no hables como', 'no hables como un', 'no uses la voz de',
+                      'no pongas la voz de')
+        for mascota in ('furbi', 'furby')
+    ], 'voice_mode': 'normal', 'emotion': 'happy',
+     'say': 'Vale, vuelvo a mi voz de siempre.'},
+    # Las desactivaciones completas de arriba tienen prioridad sobre «furbi».
     # En espanol "furby" se pronuncia "furbi", que Vosk-es SI transcribe bien.
     # Se mantienen variantes fonericas ("four vi", "sur vi") y un par de
     # disparadores en espanol fiables ("voz de juguete", "voz aguda").
@@ -87,9 +99,6 @@ DEFAULT_RULES = [
               'como un furbi', 'furby', 'voz de furby',
               'voz de juguete', 'voz aguda', 'four vi', 'sur vi', 'fur vi'],
      'voice_mode': 'furby', 'emotion': 'happy', 'say': 'Vale! Hablo como un Furbi!'},
-    {'keys': ['habla normal', 'voz normal', 'tu voz normal', 'deja de hablar como furbi',
-              'quita el furbi', 'quita la voz de furbi', 'voz de robot'],
-     'voice_mode': 'normal', 'emotion': 'happy', 'say': 'Vale, vuelvo a mi voz de siempre.'},
 
     # ---- utilidades del sistema (offline; 'action' ejecuta logica) ---------
     {'keys': ['que hora es', 'dime la hora', 'la hora que es', 'que hora'],
@@ -214,16 +223,10 @@ DEFAULT_RULES = [
 
 
 def normalize(text):
-    """Minusculas y sin tildes/dieresis, para casar palabras clave de forma robusta
-    (Vosk small a veces no acentua)."""
-    text = text.lower()
-    pairs = {
-        'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u',
-        'ü': 'u', 'ñ': 'n',
-    }
-    for k, v in pairs.items():
-        text = text.replace(k, v)
-    return text
+    # Pasa a minúsculas, pliega tildes y separa palabras por puntuación.
+    text = unicodedata.normalize('NFKD', text.casefold())
+    text = ''.join(char for char in text if not unicodedata.combining(char))
+    return ' '.join(re.findall(r'[^\W_]+', text))
 
 
 # --------------------------------------------------------------------------- #
@@ -447,6 +450,8 @@ class GeminiClient:
 # --------------------------------------------------------------------------- #
 class VoiceCommandNode(Node if HAS_ROS else object):
 
+    _MAX_SPEECH_MUTE_SEC = 60.0  # por reproducción, incluido el margen anti-eco
+
     def __init__(self):
         super().__init__('voice_command_node')
 
@@ -459,7 +464,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self.declare_parameter('rec_margin',       3.5)
         self.declare_parameter('sample_rate',      16000)
         self.declare_parameter('vad_rms_threshold', 0.010)
-        self.declare_parameter('wake_word',        '')      # vacio = siempre activo
+        self.declare_parameter('wake_word',        '')      # vacío = solo reglas locales
         self.declare_parameter('self_mute_margin', 1.5)
         self.declare_parameter('tts_speed',        130)     # para estimar duracion del mute
         self.declare_parameter('tmp_dir',          '/tmp')
@@ -494,8 +499,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._rate       = int(self.get_parameter('sample_rate').value)
         self._vad_thr    = float(self.get_parameter('vad_rms_threshold').value)
         self._wake       = normalize(self.get_parameter('wake_word').value.strip())
-        self._mute_marg  = float(self.get_parameter('self_mute_margin').value)
-        self._tts_speed  = int(self.get_parameter('tts_speed').value)
+        self._mute_marg  = min(self._MAX_SPEECH_MUTE_SEC,
+                               max(0.0, float(self.get_parameter('self_mute_margin').value)))
+        self._tts_speed  = max(1, int(self.get_parameter('tts_speed').value))
         self._tmp        = self.get_parameter('tmp_dir').value.rstrip('/')
         self._enabled    = bool(self.get_parameter('enabled').value)
         self._source     = self.get_parameter('audio_source').value.strip().lower()
@@ -533,7 +539,10 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                 'NLU: palabras clave locales (configura GEMINI_API_KEY para LLM).')
 
         self._rules = DEFAULT_RULES
+        self._mute_lock = threading.Lock()
         self._mute_until = 0.0
+        self._speaking_until = 0.0
+        self._speech_hint = None
         self._running = True
         # Estado del modo conversacion (feature 'mantener charla 30s').
         self._conv_until = 0.0      # timestamp hasta el que seguimos "en charla"
@@ -592,29 +601,48 @@ class VoiceCommandNode(Node if HAS_ROS else object):
 
     # ----------------------------------------------------------- auto-mute
     def _cb_say_seen(self, msg):
-        text = msg.data.strip()
-        if not text:
+        words = len(msg.data.split())
+        if not words:
             return
-        words = max(1, len(text.split()))
-        dur = words / (self._tts_speed / 60.0)
-        self._mute_until = time.time() + dur + self._mute_marg
+        now = time.monotonic()
+        duration = words * 60.0 / self._tts_speed
+        with self._mute_lock:
+            self._speech_hint = (now + 15.0, duration)
+            estimate = min(self._MAX_SPEECH_MUTE_SEC, duration + self._mute_marg)
+            self._mute_until = max(self._mute_until, now + estimate)
 
     def _cb_behavior_seen(self, msg):
-        b = msg.data.strip()
-        if b == 'speaking':
-            # El robot empieza a hablar: mute hasta que avise que termina.
-            self._mute_until = time.time() + 3600.0
-        elif b == 'speaking_stop':
-            # Termino el audio: deja un margen anti-eco/reverberacion.
-            self._mute_until = time.time() + self._mute_marg
-            # Si hay conversacion en curso, la ventana para seguir hablando sin
-            # decir "robot" empieza a contar AHORA (al callar el robot), no
-            # desde que el LLM respondio: asi el usuario tiene el tiempo entero.
-            if self._conv_until > time.time():
-                self._conv_until = time.time() + self._conv_sec
+        behavior = msg.data.strip()
+        now = time.monotonic()
+        with self._mute_lock:
+            if behavior == 'speaking' and now >= self._speaking_until:
+                # /robot/say da una estimación reciente. «repite» puede iniciar
+                # reproducción sin un /robot/say asociado.
+                timeout = 20.0
+                if self._speech_hint is not None:
+                    expires, duration = self._speech_hint
+                    if now <= expires:
+                        timeout = max(12.0, 1.5 * duration + 5.0)
+                self._speech_hint = None
+                self._mute_until = 0.0
+                self._speaking_until = now + min(
+                    self._MAX_SPEECH_MUTE_SEC, timeout + self._mute_marg)
+            elif behavior == 'speaking_stop':
+                self._speaking_until = 0.0
+                self._mute_until = max(self._mute_until, now + self._mute_marg)
+                if self._conv_until > now:
+                    self._conv_until = now + self._conv_sec
 
     def _muted(self):
-        return time.time() < self._mute_until
+        now = time.monotonic()
+        with self._mute_lock:
+            expired = 0.0 < self._speaking_until <= now
+            if expired:
+                self._speaking_until = 0.0
+            muted = now < max(self._mute_until, self._speaking_until)
+        if expired:
+            self.get_logger().warn('TTS sin speaking_stop: expiró el silencio de reproducción.')
+        return muted
 
     # ------------------------------------------------------------ grabacion
     def _record_loop(self):
@@ -847,10 +875,10 @@ class VoiceCommandNode(Node if HAS_ROS else object):
     # ------------------------------------------------------------------ NLU
     def _dispatch(self, text):
         """NLU hibrido para no malgastar la cuota de Gemini:
-          - Si el texto NO menciona el wake-word: SOLO reglas locales (gratis,
+          - Si el texto no empieza por el wake-word: SOLO reglas locales (gratis,
             offline). El robot sigue "siempre activo" para comandos basicos
             (ponte feliz, hola...) sin gastar ni una llamada al LLM.
-          - Si menciona el wake-word ('robot'): se manda la instruccion (sin la
+          - Si empieza por el wake-word ('robot'): se manda la instruccion (sin la
             palabra) a Gemini para entender lenguaje natural libre. Si Gemini
             falla o no esta configurado, cae a las reglas locales.
         Asi solo las frases dirigidas explicitamente al robot consumen cuota.
@@ -858,17 +886,17 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         norm = normalize(text)
 
         # ¿La frase va dirigida al LLM? Dos vias:
-        #  - menciona la wake-word ('robot ...'), o
+        #  - empieza por la wake-word ('robot ...'), o
         #  - seguimos dentro de la ventana de conversacion (no hay que repetir
         #    'robot' en cada frase). Cada respuesta del LLM reinicia la ventana.
-        in_conv = time.time() < self._conv_until
+        in_conv = time.monotonic() < self._conv_until
         engaged = False
         instruction = norm
-        if self._wake and self._wake in norm:
+        if self._wake and (norm == self._wake or norm.startswith(self._wake + ' ')):
             if not in_conv:
                 self._history = []          # arranca una conversacion nueva
             engaged = True
-            instruction = norm.split(self._wake, 1)[1].strip() or norm
+            instruction = norm[len(self._wake):].strip() or norm
         elif in_conv:
             engaged = True                  # charla en curso: frase directa
             instruction = norm
@@ -885,7 +913,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                 ok = self._dispatch_gemini(instruction)  # (puede pedir foto)
             self._publish(self._pub_behavior, 'thinking_loop_stop')
             if ok:
-                self._conv_until = time.time() + self._conv_sec
+                self._conv_until = time.monotonic() + self._conv_sec
                 return
             norm = instruction              # fallo del LLM -> reglas
         elif engaged:
@@ -933,7 +961,8 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                    'mira con la camara', 'que ves tu', 'puedes ver']
 
     def _wants_vision(self, instruction):
-        return any(k in instruction for k in self.VISION_KEYS)
+        words = f' {instruction} '
+        return any(f' {key} ' in words for key in self.VISION_KEYS)
 
     def _vision_flow(self, instruction):
         """Toma una foto con la HuskyLens, se la pasa a Gemini (vision) y dice
@@ -993,8 +1022,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         return None
 
     def _dispatch_rules(self, norm):
+        words = f' {norm} '
         for rule in self._rules:
-            if any(k in norm for k in rule['keys']):
+            if any(f' {key} ' in words for key in rule['keys']):
                 # 'action' = logica especial (hora, fecha, callar, volumen...).
                 if 'action' in rule:
                     self._run_action(rule['action'])
