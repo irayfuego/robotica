@@ -84,7 +84,7 @@ class RrcLiteNode(Node):
         self.declare_parameter('rps_calib',       4.5)
         self.declare_parameter('body_reversed',   True)
         self.declare_parameter('mecanum_wheels',  False)
-        self.declare_parameter('gyro_scale',      1.048)
+        self.declare_parameter('gyro_scale',      1.000)
         # Sesgo del giroscopio (se estima en reposo y se resta; ver gyro_bias.py)
         self.declare_parameter('gyro_bias_auto',        True)
         self.declare_parameter('gyro_bias_warmup_s',    2.0)
