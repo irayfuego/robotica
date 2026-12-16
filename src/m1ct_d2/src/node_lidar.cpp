@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <vector>
 #include <thread>
+#include <chrono>
+#include <cmath>
+#include <limits>
 
 #include "node_lidar.h"
 #include "msg_recept.h"
@@ -18,6 +21,32 @@
 using namespace std;
 
 node_lidar_t node_lidar;
+
+namespace {
+bool acquisition_timing = false;
+
+struct ScanBoundary {
+	int64_t ros_ns = 0;
+	std::chrono::steady_clock::time_point received;
+	float angle_deg = 0.0f;
+};
+
+// Written and copied under node_lidar._lock, with the corresponding scan buffer.
+ScanBoundary scan_begin;
+int64_t scan_period_ns = 0;
+
+int64_t measured_period(const ScanBoundary &start, const ScanBoundary &end)
+{
+	const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		end.received - start.received).count();
+	if (start.ros_ns <= 0 || end.ros_ns <= 0 || elapsed < 20000000 || elapsed > 500000000)
+		return 0;
+	const auto ros_elapsed = end.ros_ns - start.ros_ns;
+	if (ros_elapsed <= 0 || std::abs(ros_elapsed - elapsed) > 10000000)
+		return 0;
+	return elapsed;
+}
+}  // namespace
 
 //#define ENCRYPTION_T
 
@@ -198,7 +227,7 @@ bool lidar_state_judgment()
 /************************************************************************/
 /*  激光数据解析线程　Laser data analysis thread                           */
 /************************************************************************/
-int read_forever()
+int read_forever(rclcpp::Clock::SharedPtr clock)
 {	
 	node_info  local_buf[128];
 	size_t     count = 128;
@@ -209,6 +238,7 @@ int read_forever()
 	memset(local_scan, 0, sizeof(local_scan));
 
 	node_lidar.lidar_time.scan_time_record = current_times();
+	ScanBoundary previous_boundary;
 
 	while (1)
 	{
@@ -219,6 +249,13 @@ int read_forever()
 			ans = node_lidar.lidar_data_processing.waitScanData(local_buf, count);
 			if(!IS_OK(ans))
 			{
+				if (acquisition_timing)
+				{
+					previous_boundary = {};
+					scan_count = 0;
+					local_scan[0].sync_flag = 0;
+					count = 0;
+				}
 				if(current_times()-node_lidar.lidar_time.system_start_time > 3000 )
 				{
 					if(!node_lidar.lidar_status.lidar_restart_try)
@@ -240,7 +277,16 @@ int read_forever()
 			{
 				if (local_buf[pos].sync_flag & LIDAR_RESP_MEASUREMENT_SYNCBIT)
 				{
-					if ((local_scan[0].sync_flag & LIDAR_RESP_MEASUREMENT_SYNCBIT))
+					ScanBoundary boundary;
+					if (acquisition_timing)
+					{
+						boundary.received = std::chrono::steady_clock::now();
+						if (!clock->ros_time_is_active())
+							boundary.ros_ns = clock->now().nanoseconds();
+						boundary.angle_deg = node_lidar.lidar_data_processing.first_sample_angle_q6() / 64.0f;
+					}
+					if ((!acquisition_timing || scan_count > 0) &&
+					    (local_scan[0].sync_flag & LIDAR_RESP_MEASUREMENT_SYNCBIT))
 					{
 						local_scan[0].stamp = local_buf[pos].stamp;
 						local_scan[0].scan_frequence = local_buf[pos].scan_frequence;
@@ -259,6 +305,11 @@ int read_forever()
 						
 						
 						node_lidar._lock.lock();
+						if (acquisition_timing)
+						{
+							scan_begin = previous_boundary;
+							scan_period_ns = measured_period(previous_boundary, boundary);
+						}
 						if((node_lidar.lidar_time.scan_time_current - node_lidar.lidar_time.scan_time_record) > 2000)
 						{
 							// printf("full----- count=%d,time=%lld\n",scan_count,current_times());
@@ -281,6 +332,7 @@ int read_forever()
 					node_lidar._dataEvent.set();
 						node_lidar._lock.unlock();
 					}
+					previous_boundary = boundary;
 					scan_count = 0;
 				}
 				local_scan[scan_count++] = local_buf[pos];
@@ -291,6 +343,12 @@ int read_forever()
 			}
 		}
 		else{
+			if (acquisition_timing)
+			{
+				previous_boundary = {};
+				scan_count = 0;
+				local_scan[0].sync_flag = 0;
+			}
 			flushSerial();
 			delay(100);
 		}
@@ -328,8 +386,7 @@ bool data_handling(LaserScan &outscan)
 	//node_lidar.lidar_time.tim_scan_start = getTime();	
 	if(grabScanData(2000)==RESULT_OK)
 	{
-		send_lidar_data(outscan);
-		return true;
+		return send_lidar_data(outscan) == 0;
 	}else{
 		return false;
 	}
@@ -343,7 +400,12 @@ int send_lidar_data(LaserScan &outscan)
 	node_lidar._lock.lock();
 
 	size_t count = node_lidar.scan_node_count;
-
+	if (acquisition_timing && (count < 2 || count >= MAX_SCAN_NODES || scan_period_ns == 0 ||
+	                          scan_begin.angle_deg >= 360.0f))
+	{
+		node_lidar._lock.unlock();
+		return -1;
+	}
 	if(count < MAX_SCAN_NODES && count > 0)
 	{	
 		//node_lidar.lidar_time.tim_scan_end = getTime();
@@ -362,6 +424,12 @@ int send_lidar_data(LaserScan &outscan)
 		outscan.config.scan_time =  static_cast<float>(scan_time * 1.0 / 1e9);
     	outscan.config.time_increment = outscan.config.scan_time / (double)(count - 1);
 		outscan.stamp = node_lidar.lidar_time.scan_start_time;
+		if (acquisition_timing)
+		{
+			outscan.stamp = scan_begin.ros_ns;
+			outscan.config.min_angle = -scan_begin.angle_deg * M_PI / 180.0;
+			outscan.config.scan_time = static_cast<float>(scan_period_ns / 1e9);
+		}
 		//scan_msg->header.frame_id = node_lidar.lidar_general_info.frame_id;
 		//scan_msg->header.stamp = ros::Time::now();
 
@@ -370,7 +438,7 @@ int send_lidar_data(LaserScan &outscan)
 			float range = 0;
 			float angle = 0.0;
 			uint16_t intensity = 0;
-			for (int i = count-1; i > 0; i--)
+			for (int i = count-1; i >= (acquisition_timing ? 0 : 1); i--)
 			{
 				LaserPoint point;
 				LaserPoint point_check;
@@ -553,6 +621,18 @@ int node_start(int argc, char **argv)
 
 	node->declare_parameter("version", 4);
   	node->get_parameter("version", node_lidar.lidar_general_info.version);
+	acquisition_timing = node->declare_parameter("acquisition_timing", false);
+	const double delay_ms = node->declare_parameter("acquisition_delay_ms", 0.0);
+	if (acquisition_timing &&
+	    (node_lidar.lidar_general_info.version != M1CT_Coin_D2 ||
+	     node->get_parameter("use_sim_time").as_bool() ||
+	     !std::isfinite(delay_ms) || std::abs(delay_ms) > 500.0))
+	{
+		RCLCPP_ERROR(node->get_logger(),
+			"acquisition_timing requires version=4, use_sim_time=false and abs(acquisition_delay_ms) <= 500");
+		return -1;
+	}
+	const int64_t delay_ns = acquisition_timing ? std::llround(delay_ms * 1e6) : 0;
 	//std::string frame_id = "base_scan";
 	rclcpp::Publisher<std_msgs::msg::String>::SharedPtr error_pub;
 	error_pub = node->create_publisher<std_msgs::msg::String>("lsd_error", 10);
@@ -583,7 +663,7 @@ int node_start(int argc, char **argv)
 		return -1;
 	}
 	/*读取激光雷达数据的线程*/
-	thread t1(read_forever);
+	thread t1(read_forever, node->get_clock());
 	t1.detach();
 
 	thread t2(topic_thread);
@@ -640,7 +720,19 @@ int node_start(int argc, char **argv)
 			scan_msg->intensities.assign(FIXED_BEAMS, 0.0f);
 
 			// Use ROS clock for correct timestamp (boot-time stamp causes DDS assertion)
-			scan_msg->header.stamp = node->get_clock()->now();
+			if (acquisition_timing)
+			{
+				const auto first_ray_ns = static_cast<int64_t>(scan.stamp) - delay_ns;
+				constexpr auto max_stamp_ns = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) *
+					1000000000LL + 999999999LL;
+				if (first_ray_ns <= 0 || first_ray_ns > max_stamp_ns)
+					continue;
+				scan_msg->header.stamp = rclcpp::Time(first_ray_ns, RCL_ROS_TIME);
+			}
+			else
+			{
+				scan_msg->header.stamp = node->get_clock()->now();
+			}
 			scan_msg->header.frame_id = node_lidar.lidar_general_info.frame_id;
 
 			scan_msg->angle_min = scan.config.min_angle;
@@ -648,6 +740,12 @@ int node_start(int argc, char **argv)
 			scan_msg->angle_increment = (scan.config.max_angle - scan.config.min_angle) / FIXED_BEAMS;
 			scan_msg->scan_time = scan.config.scan_time;
 			scan_msg->time_increment = scan.config.time_increment;
+			if (acquisition_timing)
+			{
+				scan_msg->angle_increment = -2.0 * M_PI / FIXED_BEAMS;
+				scan_msg->angle_max = scan_msg->angle_min + (FIXED_BEAMS - 1) * scan_msg->angle_increment;
+				scan_msg->time_increment = scan_msg->scan_time / FIXED_BEAMS;
+			}
 			scan_msg->range_min = scan.config.min_range;
 			scan_msg->range_max = scan.config.max_range;
 			int npts = (int)scan.points.size();
@@ -658,6 +756,16 @@ int node_start(int argc, char **argv)
 				float a = 360.0f - scan.points[i].angle;  // des-espejar (LIDAR CW -> ROS CCW)
 				int j = (int)(a / 360.0f * FIXED_BEAMS + 0.5f);
 				j = ((j % FIXED_BEAMS) + FIXED_BEAMS) % FIXED_BEAMS;
+				if (acquisition_timing)
+				{
+					// Resolve the wrap around the expected phase of this sample.
+					const double expected = 360.0 * (npts - 1 - i) / npts;
+					const double start_deg = -scan.config.min_angle * 180.0 / M_PI;
+					const double phase = expected + std::remainder(scan.points[i].angle - start_deg - expected, 360.0);
+					j = std::lround(phase * FIXED_BEAMS / 360.0);
+					if (j < 0 || j >= FIXED_BEAMS)
+						continue;
+				}
 				scan_msg->ranges[j] = scan.points[i].range;
 				scan_msg->intensities[j] = scan.points[i].intensity;
 			}

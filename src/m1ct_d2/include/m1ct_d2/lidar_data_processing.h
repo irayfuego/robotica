@@ -39,6 +39,9 @@ public:
   Lidar_Data_Processing();
   ~Lidar_Data_Processing();
 
+  // Uncorrected first sample angle of the most recently decoded standard packet.
+  uint16_t first_sample_angle_q6() const { return FirstSampleAngle; }
+
   int PackageSampleBytes;   //一个包包含的激光点数
 
   /*向激光雷达发布指令*/
