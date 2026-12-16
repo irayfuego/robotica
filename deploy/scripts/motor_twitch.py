@@ -6,6 +6,10 @@ n = Node('motor_twitch_panel')
 pub = n.create_publisher(TwistStamped, '/cmd_vel', 10)
 time.sleep(2.0)
 m = TwistStamped()
+# La protección de motores exige un cero explícito antes de mover (rearme).
+for _ in range(6):
+    m.header.stamp = n.get_clock().now().to_msg()
+    pub.publish(m); time.sleep(0.05)
 t0 = time.time()
 while time.time() - t0 < 1.0:
     m.header.stamp = n.get_clock().now().to_msg()

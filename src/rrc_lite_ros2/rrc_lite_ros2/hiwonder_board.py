@@ -94,13 +94,14 @@ class HiwonderBoard:
     """
 
     def __init__(self, device: str = '/dev/ttyACM0', baudrate: int = 1_000_000,
-                 timeout: float = 10.0):
+                 timeout: float = 10.0, write_timeout: float = 0.05):
         self._enable_recv = False
         self._frame: list = []
         self._state = _State.START1
         self._recv_count = 0
 
-        self._port = serial.Serial(None, baudrate, timeout=timeout)
+        self._write_timeout = write_timeout
+        self._port = serial.Serial(None, baudrate, timeout=timeout, write_timeout=write_timeout)
         self._port.rts = False
         self._port.dtr = False
         self._port.setPort(device)
@@ -139,24 +140,39 @@ class HiwonderBoard:
             pass
 
     def _on_sys(self, data):     self._put(self._q_sys,     data)
-    def _on_imu(self, data):     self._put(self._q_imu,     data)
     def _on_key(self, data):     self._put(self._q_key,     data)
     def _on_gamepad(self, data): self._put(self._q_gamepad, data)
     def _on_sbus(self, data):    self._put(self._q_sbus,    data)
     def _on_bus_servo(self, data): self._put(self._q_bus_srv, data)
     def _on_pwm_servo(self, data): self._put(self._q_pwm_srv, data)
 
+    def _on_imu(self, data):
+        # Un solo productor serie. Mantener el último paquete y su hora de recepción.
+        sample = (time.monotonic(), data)
+        try:
+            self._q_imu.put_nowait(sample)
+        except queue.Full:
+            try:
+                self._q_imu.get_nowait()
+            except queue.Empty:
+                pass
+            self._q_imu.put_nowait(sample)
+
     # ── Envío ───────────────────────────────────────────────────────────────
     def _send(self, func: Func, data: list):
         buf = [0xAA, 0x55, int(func), len(data)] + data
         buf.append(_crc8(bytes(buf[2:])))
-        # Lock + flush: a 1 Mbaud, sin garantizar la transmision los comandos
-        # (incluido el STOP) se perdian de forma intermitente. flush() bloquea
-        # hasta que el byte sale por el cable; el lock evita que el hilo de
-        # recepcion u otro envio se solapen.
+        payload = bytes(buf)
         with self._lock_port:
-            self._port.write(bytes(buf))
-            self._port.flush()
+            if self._port.write(payload) != len(payload):
+                raise OSError('Escritura serie incompleta')
+            # Esperar el vaciado del búfer del SO con plazo. flush() no usa
+            # write_timeout y puede bloquear el ejecutor que ordena la parada.
+            deadline = time.monotonic() + self._write_timeout
+            while self._port.out_waiting:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('No se vació el búfer serie')
+                time.sleep(0.001)
 
     # ── Recepción (hilo daemon) ─────────────────────────────────────────────
     def _recv_loop(self):
@@ -219,16 +235,19 @@ class HiwonderBoard:
 
     # IMU
     def get_imu(self):
-        """
-        Devuelve (ax, ay, az, gx, gy, gz) o None si no hay datos.
-        Aceleración en g, velocidad angular en °/s.
-        """
+        """Devuelve los seis valores IMU o None (interfaz sin sello)."""
+        sample = self.get_imu_sample()
+        return sample[1] if sample is not None else None
+
+    def get_imu_sample(self):
+        """Devuelve (recepción monótona, seis valores IMU) o None."""
         if not self._enable_recv:
             return None
         try:
-            return struct.unpack('<6f', self._q_imu.get_nowait())
+            received_at, payload = self._q_imu.get_nowait()
         except queue.Empty:
             return None
+        return received_at, struct.unpack('<6f', payload)
 
     # Servos PWM
     def pwm_servo_set_position(self, duration: float, positions: list):

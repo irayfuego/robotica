@@ -33,9 +33,10 @@ Parámetros:
 
 import math
 import time
-import threading
+import struct
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
@@ -49,6 +50,7 @@ from tf2_ros import TransformBroadcaster
 from rrc_lite_ros2.gyro_bias import GyroBias
 from rrc_lite_ros2.hiwonder_board import HiwonderBoard
 from rrc_lite_ros2.mecanum_kinematics import MecanumKinematics
+from rrc_lite_ros2.motor_guard import CONTROL_PERIOD_S, IMU_MAX_AGE_S, MotorGuard, ZERO
 
 # Covarianzas estándar para odometría mecanum (ajustar tras calibración)
 _ODOM_POSE_COV = [
@@ -94,6 +96,9 @@ class RrcLiteNode(Node):
         self.declare_parameter('gyro_bias_tau_s',       20.0)
         self.declare_parameter('max_linear_vel',  0.25)
         self.declare_parameter('max_angular_vel', 1.5)
+        self.declare_parameter('motor_max_rps', 4.0)
+        self.declare_parameter('motor_accel_rps_s', 8.0)
+        self.declare_parameter('motor_turn_stall_check', True)
         self.declare_parameter('gimbal_pan_id',   1)
         self.declare_parameter('gimbal_tilt_id',  2)
         self.declare_parameter('pan_center',      1500)
@@ -116,6 +121,12 @@ class RrcLiteNode(Node):
         body_rev    = self.get_parameter('body_reversed').value
         self._max_v = self.get_parameter('max_linear_vel').value
         self._max_w = self.get_parameter('max_angular_vel').value
+        max_rps = self.get_parameter('motor_max_rps').value
+        accel_rps_s = self.get_parameter('motor_accel_rps_s').value
+        limits = (max_rps, accel_rps_s, wheel_rad, track_width, wheelbase,
+                  rps_calib, self._max_v, self._max_w)
+        if not all(math.isfinite(value) and value > 0 for value in limits):
+            raise ValueError('Los límites y dimensiones motrices deben ser positivos y finitos')
         self._pan_id    = self.get_parameter('gimbal_pan_id').value
         self._tilt_id   = self.get_parameter('gimbal_tilt_id').value
         self._pan_c     = self.get_parameter('pan_center').value
@@ -131,6 +142,7 @@ class RrcLiteNode(Node):
         self.get_logger().info(f'Conectando a placa Hiwonder en {device}...')
         try:
             self._board = HiwonderBoard(device, baudrate)
+            self._board.stop_motors()
             self._board.enable_reception()
             self._board.set_buzzer(1800, 0.05, 0.01, 2)   # beep de arranque
             self.get_logger().info('✅ Placa Hiwonder conectada')
@@ -162,7 +174,12 @@ class RrcLiteNode(Node):
         self._vx  = 0.0
         self._vy  = 0.0
         self._wz  = 0.0
-        self._last_cmd_time = time.time()
+        turn_check = bool(self.get_parameter('motor_turn_stall_check').value)
+        if not turn_check:
+            self.get_logger().warning(
+                'Detector de giro bloqueado DESACTIVADO (solo para pruebas con las ruedas en el aire).')
+        self._motor = MotorGuard(self._board, self._kinematics, self.get_logger().warning,
+                                 max_rps, accel_rps_s, turn_check=turn_check)
 
         # ── TF broadcaster ────────────────────────────────────────────────────
         self._tf_pub = TransformBroadcaster(self)
@@ -173,34 +190,31 @@ class RrcLiteNode(Node):
         self._battery_pub = self.create_publisher(Float32,  'battery_voltage', 1)
 
         # ── Suscriptores ──────────────────────────────────────────────────────
-        self.create_subscription(TwistStamped, 'cmd_vel', self._on_cmd_vel, 10)
+        self.create_subscription(TwistStamped, 'cmd_vel', self._on_cmd_vel, 1)
         self.create_subscription(Vector3, 'gimbal/cmd', self._on_gimbal,   10)
 
         # ── Timers ───────────────────────────────────────────────────────────
-        self._dt = 0.02   # 50 Hz
-        self.create_timer(self._dt,  self._pub_imu_odom)
-        self.create_timer(1.0,       self._pub_battery)
-        self.create_timer(0.5,       self._watchdog)   # para si no llegan comandos
+        self._dt = CONTROL_PERIOD_S
+        self._control_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(self._dt, self._pub_imu_odom, clock=self._control_clock)
+        self.create_timer(1.0, self._pub_battery)
 
         self.get_logger().info('rrc_lite_node iniciado ✅')
 
     # ── Callbacks de suscripción ──────────────────────────────────────────────
     def _on_cmd_vel(self, msg: TwistStamped):
-        """Recibe TwistStamped, limita velocidades, envía a motores."""
-        vx = max(-self._max_v, min(self._max_v, msg.twist.linear.x))
-        vy = max(-self._max_v, min(self._max_v, msg.twist.linear.y))
-        wz = max(-self._max_w, min(self._max_w, msg.twist.angular.z))
-        # Con ruedas fijas, la orden lateral tampoco debe entrar en /odom_raw.
-        if not self._kinematics.mecanum:
-            vy = 0.0
-
-        self._vx = vx
-        self._vy = vy
-        self._wz = wz
-        self._last_cmd_time = time.time()
-
-        speeds = self._kinematics.cmd_vel_to_motor_rps(vx, vy, wz)
-        self._board.set_motor_speed([[mid, rps] for mid, rps in speeds])
+        raw = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.angular.z)
+        now = time.monotonic()
+        ros_ns = self.get_clock().now().nanoseconds
+        if not all(math.isfinite(value) for value in raw):
+            self._motor.fault('orden no finita', ros_ns)
+        else:
+            vx = max(-self._max_v, min(self._max_v, raw[0]))
+            vy = max(-self._max_v, min(self._max_v, raw[1])) if self._kinematics.mecanum else 0.0
+            wz = max(-self._max_w, min(self._max_w, raw[2]))
+            stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+            self._motor.command((vx, vy, wz), stamp, ros_ns, now, explicit_zero=(raw == ZERO))
+        self._vx, self._vy, self._wz = self._motor.applied
 
     def _on_gimbal(self, msg: Vector3):
         """
@@ -212,22 +226,41 @@ class RrcLiteNode(Node):
         tilt_us = int(self._tilt_c + (msg.y / math.pi) * self._tilt_r)
         pan_us  = max(self._pan_c  - self._pan_r,  min(self._pan_c  + self._pan_r,  pan_us))
         tilt_us = max(self._tilt_c - self._tilt_r, min(self._tilt_c + self._tilt_r, tilt_us))
-        self._board.pwm_servo_set_position(0.1, [
-            [self._pan_id,  pan_us],
-            [self._tilt_id, tilt_us],
-        ])
+        try:
+            self._board.pwm_servo_set_position(0.1, [
+                [self._pan_id, pan_us],
+                [self._tilt_id, tilt_us],
+            ])
+        except (OSError, ValueError) as exc:
+            self._motor.fault(f'fallo serie del gimbal: {exc}', self.get_clock().now().nanoseconds)
+            self._vx, self._vy, self._wz = self._motor.applied
 
     # ── Publicación periódica ─────────────────────────────────────────────────
     def _pub_imu_odom(self):
-        now = self.get_clock().now().to_msg()
+        ros_now = self.get_clock().now()
+        now = ros_now.to_msg()
+        control_now = time.monotonic()
 
         # ── IMU ──────────────────────────────────────────────────────────────
-        imu_data = self._board.get_imu()
-        if imu_data is not None:
+        try:
+            sample = self._board.get_imu_sample()
+        except struct.error:
+            self._motor.update_imu(control_now, math.nan)
+            sample = None
+        if sample is not None:
+            received_at, imu_data = sample
+            if not all(math.isfinite(value) for value in imu_data):
+                self._motor.update_imu(received_at, math.nan)
+                sample = None
+            elif time.monotonic() - received_at > IMU_MAX_AGE_S:
+                sample = None
+
+        imu_msg = None
+        if sample is not None:
             ax, ay, az, gx, gy, gz = imu_data
             # Sesgo del gyro: se estima en reposo (ordenes vx/vy/wz == 0)
-            moving = (self._vx != 0 or self._vy != 0 or self._wz != 0)
-            if self._gyro_bias.update(time.monotonic(), (gx, gy, gz), moving):
+            moving = self._motor.target != ZERO or self._motor.applied != ZERO
+            if self._gyro_bias.update(received_at, (gx, gy, gz), moving):
                 bx, by, bz = self._gyro_bias.bias
                 self.get_logger().info(
                     f'Sesgo giroscopio (°/s): x={bx:.4f} y={by:.4f} z={bz:.4f}')
@@ -247,6 +280,11 @@ class RrcLiteNode(Node):
                 0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01]
             imu_msg.linear_acceleration_covariance = [
                 0.001, 0, 0, 0, 0.001, 0, 0, 0, 0.004]
+            self._motor.update_imu(received_at, imu_msg.angular_velocity.z)
+
+        self._motor.tick(time.monotonic(), ros_now.nanoseconds)
+        self._vx, self._vy, self._wz = self._motor.applied
+        if imu_msg is not None:
             self._imu_pub.publish(imu_msg)
 
         # ── Odometría por integración de velocidad ───────────────────────────
@@ -300,16 +338,11 @@ class RrcLiteNode(Node):
             msg.data = mv / 1000.0   # mV → V
             self._battery_pub.publish(msg)
 
-    def _watchdog(self):
-        """Para los motores si no llegan comandos en 0.5 s."""
-        if time.time() - self._last_cmd_time > 0.5:
-            if self._vx != 0 or self._vy != 0 or self._wz != 0:
-                self._vx = self._vy = self._wz = 0.0
-                self._board.stop_motors()
-
     def destroy_node(self):
-        self._board.stop_motors()
-        super().destroy_node()
+        try:
+            self._motor.fault('cierre del nodo', self._motor.last_stamp)
+        finally:
+            super().destroy_node()
 
 
 def main(args=None):

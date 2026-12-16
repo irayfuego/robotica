@@ -47,6 +47,17 @@ rrc_lite_node:
     max_linear_vel:  0.25   # m/s
     max_angular_vel: 1.5    # rad/s
 
+    # ── Protección de motores (motor_guard.py) ────────────────────────────────
+    # Techo de consigna por rueda en RPS de firmware (ya multiplicadas por
+    # rps_calib). 0,25 m/s rectos son 5,0 RPS y con el giro normal del mando
+    # (0,7 rad/s) unas 7,0: con 7,5 el mando no pierde velocidad respecto a
+    # antes de la protección. Al superarlo se escala toda la orden.
+    motor_max_rps: 7.5
+    motor_accel_rps_s: 8.0       # rampa de arranque (la parada es inmediata)
+    # Para si se ordena girar (>= 0,30 rad/s) y el giroscopio no gira
+    # (<= 0,08 rad/s) durante 0,6 s. false SOLO con las ruedas en el aire.
+    motor_turn_stall_check: true
+
     # ── Gimbal (plataforma 9IMOD Mini + 2 servos PWM) ─────────────────────────
     gimbal_pan_id:  1      # ID servo PWM en la placa (pan  = eje Z)
     gimbal_tilt_id: 2      # ID servo PWM en la placa (tilt = eje Y)
