@@ -27,6 +27,8 @@ Parameters:
   emotion_timeout
 """
 
+from dataclasses import replace
+import math
 import subprocess
 import time
 import threading
@@ -66,6 +68,9 @@ EMOTION_MAP = {
 
 # Default seconds without an emotion update before auto-resetting to neutral
 _EMOTION_TIMEOUT = 8.0
+_CONVERSATION_TIMEOUT = 60.0
+_CONVERSATION_FADE = 0.40
+_ATTENTION_PUPIL_GAIN = 0.10
 _EYES_ONLY_MAX_FPS = 15
 
 
@@ -81,6 +86,7 @@ class RobotEyesNode(Node if HAS_ROS else object):
             bg_color   = self.get_parameter('background').value
             iris_color = self.get_parameter('iris_color').value
             emo_tout   = self.get_parameter('emotion_timeout').value
+            conv_tout  = self.get_parameter('conversation_timeout').value
             tts_voice  = self.get_parameter('tts_voice').value
             tts_speed  = self.get_parameter('tts_speed').value
             tts_local  = self.get_parameter('tts_local').value
@@ -92,10 +98,18 @@ class RobotEyesNode(Node if HAS_ROS else object):
             bg_color   = [10, 10, 15]
             iris_color = [60, 120, 200]
             emo_tout   = _EMOTION_TIMEOUT
+            conv_tout  = _CONVERSATION_TIMEOUT
             tts_voice  = 'es'
             tts_speed  = 130
             tts_local  = False
             tilt_swap  = False
+
+        if not math.isfinite(conv_tout) or conv_tout <= 0:
+            raise ValueError('conversation_timeout debe ser positivo y finito')
+        self._conversation_timeout = conv_tout
+        self._conversation_deadline = 0.0
+        self._attention = 0.0
+        self._attention_at = time.monotonic()
 
         self._eyes_only       = eyes_only
         self._last_frame_state = None
@@ -198,6 +212,7 @@ class RobotEyesNode(Node if HAS_ROS else object):
         self.declare_parameter('display_config.spi_speed', 40_000_000)
         self.declare_parameter('display_config.rotation',  0)   # 180 si van al reves
         self.declare_parameter('emotion_timeout', _EMOTION_TIMEOUT)
+        self.declare_parameter('conversation_timeout', _CONVERSATION_TIMEOUT)
         self.declare_parameter('tts_voice',       'es')
         self.declare_parameter('tts_speed',       130)
         # Speak through the Pi's own audio jack/HDMI. Off by default: the robot's
@@ -222,7 +237,13 @@ class RobotEyesNode(Node if HAS_ROS else object):
     # -------------------------------------------------------------- callbacks
 
     def _cb_behavior(self, msg):
-        self._play_by_name(msg.data.strip().lower())
+        name = msg.data.strip().lower()
+        if name == 'conversation_start':
+            self._conversation_deadline = time.monotonic() + self._conversation_timeout
+        elif name == 'conversation_stop':
+            self._conversation_deadline = 0.0
+        else:
+            self._play_by_name(name)
 
     def _cb_gaze(self, msg):
         # Persistent gaze target; the engine eases toward it (smooth pursuit)
@@ -348,6 +369,9 @@ class RobotEyesNode(Node if HAS_ROS else object):
         factory = BEHAVIOR_MAP.get(name)
         if factory:
             anim = self._make_neutral_anim() if name == 'neutral' else factory()
+            if name in ('thinking_loop', 'speaking'):
+                # Keep the normal gaze target while the conversational animations run.
+                anim = replace(anim, channels=anim.channels - {'gaze'})
             self._engine.play(anim)
             if HAS_ROS:
                 msg = String(); msg.data = name
@@ -364,18 +388,20 @@ class RobotEyesNode(Node if HAS_ROS else object):
             t0  = frame_clock()
             now = time.time()
 
-            self._draw_frame()
+            attention = self._update_attention(time.monotonic())
+            self._draw_frame(attention)
 
             if self._auto_idle:
                 # Idle gaze movements (separate from blink; blink handled in engine)
                 if now - self._idle_last > self._idle_interval:
                     self._idle_last     = now
                     self._idle_interval = random.uniform(6.0, 18.0)
-                    if self._engine._current_anim is None:
+                    if not attention and self._engine._current_anim is None:
                         self._engine.play(BehaviorLibrary.random_behavior())
 
                 # Emotion timeout: without updates, fade back to neutral
                 if (self._current_emotion != 'neutral'
+                        and (not attention or self._engine._current_anim is None)
                         and self._last_emotion_time > 0
                         and now - self._last_emotion_time > self._emotion_timeout):
                     self._current_emotion = 'neutral'
@@ -387,7 +413,17 @@ class RobotEyesNode(Node if HAS_ROS else object):
             if sleep_t > 0:
                 time.sleep(sleep_t)
 
-    def _draw_frame(self):
+    def _update_attention(self, now):
+        elapsed = max(0.0, now - self._attention_at)
+        self._attention_at = now
+        step = elapsed / _CONVERSATION_FADE
+        if now < self._conversation_deadline:
+            self._attention = min(1.0, self._attention + step)
+        else:
+            self._attention = max(0.0, self._attention - step)
+        return self._attention
+
+    def _draw_frame(self, attention=0.0):
         if self._eyes_only and self._display and not self._ready:
             if time.monotonic() < self._display_retry_at:
                 return
@@ -406,6 +442,12 @@ class RobotEyesNode(Node if HAS_ROS else object):
                 self._pub_ready.publish(ready_msg)
 
         states = self._engine.get_states()
+        if attention:
+            # Add attention to the rendered pupil without mutating engine state.
+            strength = attention * _ATTENTION_PUPIL_GAIN
+            states = tuple(replace(state, pupil_size=state.pupil_size
+                                   + (1.0 - state.pupil_size) * strength)
+                           for state in states)
         if self._eyes_only and states == self._last_frame_state:
             # The renderer uses time directly for animated overlays and spirals.
             if not any(state.overlay or state.pupil_style == 'spiral' for state in states):
