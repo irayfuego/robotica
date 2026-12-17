@@ -1,15 +1,17 @@
 ### 8bitdo_teleop.yaml — Teleop con mando 8BitDo Ultimate 2C (AJUSTADO a dongle 2.4G / XInput 2026-06-28; antes Android/BT)
 #
-# Ejes (joy_node SDL, modo Android):
-#   0 = Left stick X  (izquierda=-1, derecha=+1)
-#   1 = Left stick Y  (adelante=-1, atrás=+1)   ← invertido
-#   2 = Right stick X (izquierda=-1, derecha=+1) ← para yaw
-#   3 = Right stick Y
-#   4 = Right trigger (RT) 0→+1
-#   5 = Left trigger  (LT) 0→+1
+# Ejes (joy_node, dongle en modo XInput = mapa estandar del driver xpad):
+#   0 = Left stick X  (lateral: sin uso, el 4WD actual no se desliza)
+#   1 = Left stick Y  (adelante=+1, atras=-1)
+#   2 = Left trigger  (LT)
+#   3 = Right stick X  <- giro (verificado en el robot)
+#   4 = Right stick Y
+#   5 = Right trigger (RT)
 #
-# Botones:
-#   0=A  1=B  3=X  4=Y  6=LB  7=RB  10=Select  11=Start  13=L3  14=R3
+# Botones (xpad):
+#   0=A  1=B  2=X  3=Y  4=LB  5=RB  6=Back  7=Start  8=Guide  9=L3  10=R3
+#   RB=5 como hombre muerto verificado en el robot (para al soltarlo).
+#   (El mapa antiguo 6=LB 7=RB era el del modo Android/Bluetooth.)
 #
 # NOTA: Si los ejes no coinciden, comprueba con:
 #   ros2 topic echo /joy
@@ -21,7 +23,7 @@ teleop_twist_joy_node:
     publish_stamped_twist: true
     frame_id: base_link
 
-    # Deadman: mantener RB (botón 7) pulsado para mover el robot
+    # Deadman: mantener RB (botón 5) pulsado para mover el robot
     require_enable_button: true
     enable_button: 5          # RB — botón de seguridad (deadman)
     enable_turbo_button: -1   # turbo (LB) desactivado por seguridad
