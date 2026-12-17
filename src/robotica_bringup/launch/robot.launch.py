@@ -69,7 +69,7 @@ def generate_launch_description():
 
     lidar_reposo_arg = DeclareLaunchArgument(
         'lidar_reposo', default_value='true',
-        description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+        description='true: lanza el nodo que pausa los barridos del LIDAR sin actividad (no ahorra batería; plazo 0 = nunca)')
     lidar_reposo_s_arg = DeclareLaunchArgument(
         'lidar_reposo_s', default_value='0',
         description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
@@ -102,7 +102,7 @@ def generate_launch_description():
         condition=UnlessCondition(sim_mode),
     )
 
-    # LIDAR en reposo: apaga el LIDAR (/lidar_status) tras un rato sin actividad
+    # Pausa del LIDAR: corta sus barridos (/lidar_status) tras un rato sin actividad; el motor sigue girando
     # (el topic de barridos es /scan, el predeterminado del driver)
     lidar_reposo_node = Node(
         package='robotica_bringup', executable='lidar_reposo',

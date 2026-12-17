@@ -120,8 +120,8 @@ else
         else resultado no 1 "" "faltan nodos ROS (no esenciales):${FALTAN}"; fi
     fi
 
-    # LIDAR en reposo: si el ahorro (nodo /lidar_reposo) lo tiene apagado, la sonda de /scan
-    # daria un falso fallo. Se le pide despertar y se espera a que gire antes de medir.
+    # Pausa del LIDAR: si el nodo /lidar_reposo tiene pausados los barridos, la sonda de /scan
+    # daria un falso fallo. Se le pide reanudar y se espera a que gire antes de medir.
     if echo "${NODOS}" | grep -qx "/lidar_reposo"; then
         if timeout 20 ros2 topic pub --once /lidar_reposo/despertar std_msgs/msg/Empty "{}" >/dev/null 2>&1; then
             sleep 3
@@ -134,13 +134,13 @@ else
                 sleep 1
             done
             if [ "${ESTADO_LIDAR}" = "girando" ]; then
-                ok "LIDAR en reposo: despertado para la prueba (estado: girando)"
+                ok "LIDAR girando (se pide reanudar la pausa antes de medir)"
             else
-                aviso "LIDAR en reposo: peticion de despertar enviada pero el estado es '${ESTADO_LIDAR:-desconocido}' (si /scan falla abajo, revisa el LIDAR)"
+                aviso "Pausa del LIDAR: peticion de reanudar enviada pero el estado es '${ESTADO_LIDAR:-desconocido}' (si /scan falla abajo, revisa el LIDAR)"
                 AVISOS=$((AVISOS + 1))
             fi
         else
-            aviso "LIDAR en reposo: no se pudo publicar /lidar_reposo/despertar (la prueba de /scan puede fallar si dormia)"
+            aviso "Pausa del LIDAR: no se pudo publicar /lidar_reposo/despertar (la prueba de /scan puede fallar si estaba en pausa)"
             AVISOS=$((AVISOS + 1))
         fi
     fi

@@ -85,10 +85,10 @@ def generate_launch_description():
         parameters=[{'enabled': True, 'input_timing': 'first_ray'}],
         remappings=[('/scan', '/scan_raw'), ('/scan_deskew', '/scan')])
 
-    # 2b. Ahorro: apaga el LIDAR en reposo (/lidar_status) y lo enciende con actividad
+    # 2b. Pausa del LIDAR: corta sus barridos (/lidar_status) sin actividad; el motor sigue girando
     lidar_reposo_arg = DeclareLaunchArgument(
         'lidar_reposo', default_value='true',
-        description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+        description='true: lanza el nodo que pausa los barridos del LIDAR sin actividad (no ahorra batería; plazo 0 = nunca)')
     lidar_reposo_s_arg = DeclareLaunchArgument(
         'lidar_reposo_s', default_value='0',
         description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
