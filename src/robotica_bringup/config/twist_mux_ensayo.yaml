@@ -1,0 +1,20 @@
+twist_mux:
+  ros__parameters:
+    topics:
+      emergency_stop:
+        topic: /nav2_ensayo/emergency
+        timeout: 0.5
+        priority: 100
+      teleop:
+        topic: /nav2_ensayo/teleop
+        timeout: 0.5
+        priority: 10
+      navigation:
+        topic: /nav2_ensayo/entrada_mux
+        timeout: 0.5
+        priority: 5
+    locks:
+      safety_lockout:
+        topic: /nav2_ensayo/lock
+        timeout: 0.0
+        priority: 255
