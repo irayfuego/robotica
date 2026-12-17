@@ -2,8 +2,12 @@
 from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
+from itertools import islice
 import math
 import time
+
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -32,37 +36,36 @@ class NeedImu(ValueError):
 
 def yaw_deltas(samples, times, reference, max_gap=0.080):
     """Integra tasas linealmente interpoladas y devuelve yaw(t) - yaw(ref)."""
-    knots = [t for t, _ in samples]
-    if len(knots) < 2:
+    if len(samples) < 2:
         raise NeedImu("todavía faltan muestras IMU")
-    first = min(reference, min(times))
-    last = max(reference, max(times))
-    if first < knots[0]:
+    target = np.asarray(times, dtype=np.float64)
+    first, last = min(reference, float(target.min())), max(reference, float(target.max()))
+    if first < samples[0][0]:
         raise ValueError("la IMU no cubre el principio del barrido")
-    if last > knots[-1]:
+    if last > samples[-1][0]:
         raise NeedImu("la IMU aún no cubre el final del barrido")
-    start = min(bisect_right(knots, first) - 1, len(knots) - 2)
-    end = bisect_right(knots, last)
-    if end == len(knots) or knots[end - 1] < last:
-        end = min(end + 1, len(knots))
-    local = samples[start:end]
-    integral = [0.0]
-    for (a, wa), (b, wb) in zip(local, local[1:]):
-        if not 0 < b-a <= max_gap:
-            raise ValueError("hueco o salto de sello IMU dentro del barrido")
-        integral.append(integral[-1] + (wa+wb)*(b-a)*0.5)
+    start = min(bisect_right(samples, first, key=_stamp) - 1, len(samples) - 2)
+    end = bisect_right(samples, last, key=_stamp)
+    if end < len(samples) and samples[end - 1][0] < last:
+        end += 1
+    # El intervalo de interés suele estar en la cola del historial de 4 s.
+    recent = list(islice(reversed(samples), len(samples) - end, len(samples) - start))
+    knots, rates = np.asarray(recent[::-1], dtype=np.float64).T
+    gaps = np.diff(knots)
+    if np.any((gaps <= 0) | (gaps > max_gap)):
+        raise ValueError("hueco o salto de sello IMU dentro del barrido")
+    integral = np.concatenate(([0.0], np.cumsum((rates[:-1] + rates[1:]) * gaps * 0.5)))
 
-    def evaluate(t):
-        i = bisect_right(knots, t) - 1 - start
-        dt = t - local[i][0]
-        if dt == 0:
-            return integral[i]
-        a, wa = local[i]
-        b, wb = local[i+1]
-        return integral[i] + wa*dt + (wb-wa)*dt*dt/(2*(b-a))
+    query = np.concatenate((target, [reference]))
+    i = np.minimum(np.searchsorted(knots, query, side="right") - 1, len(gaps) - 1)
+    dt = query - knots[i]
+    yaw = integral[i] + rates[i]*dt + (rates[i+1]-rates[i])*dt*dt/(2*gaps[i])
+    yaw[query == knots[-1]] = integral[-1]
+    return yaw[:-1] - yaw[-1]
 
-    offset = evaluate(reference)
-    return [evaluate(t) - offset for t in times]
+
+def _stamp(sample):
+    return sample[0]
 
 
 def timing(stamp, scan_time, time_increment, angle_min, increment, count, mode, delay, phase):
@@ -86,38 +89,84 @@ def timing(stamp, scan_time, time_increment, angle_min, increment, count, mode, 
         if increment >= 0 or abs(time_increment - scan_time/count) > 1e-6:
             raise ValueError("first_ray requiere lidar-tiempo con bins horarios en orden temporal")
         reference = stamp + scan_time/2
-        times = [stamp + j*time_increment for j in range(count)]
-        keep = [True] * count
-    if reference <= 0 or min(times) <= 0:
+        times = stamp + np.arange(count, dtype=np.float64)*time_increment
+        keep = np.ones(count, dtype=bool)
+    first_time = min(times) if mode == "legacy" else times[0]
+    if reference <= 0 or first_time <= 0:
         raise ValueError("el intervalo estimado cae fuera del reloj ROS")
     return reference, times, keep
+
+
+@lru_cache(maxsize=32)
+def _beam_directions(count, angle_min, increment, yaw):
+    angles = angle_min + np.arange(count, dtype=np.float64)*increment + yaw
+    return np.cos(angles), np.sin(angles)
+
+
+def _scalar_ray(i, distance, angle_min, increment, delta, mount, cm, sm, step):
+    angle = angle_min + i*increment + mount.yaw
+    x = mount.x + distance*math.cos(angle)
+    y = mount.y + distance*math.sin(angle)
+    c, s = math.cos(delta), math.sin(delta)
+    x, y = c*x - s*y - mount.x, s*x + c*y - mount.y
+    angle_bin = math.atan2(-sm*x + cm*y, cm*x + sm*y)/step + 0.5
+    return math.hypot(x, y), math.floor(angle_bin)
 
 
 def reproject(ranges, intensities, angle_min, angle_increment,
               range_min, range_max, delta, keep, mount):
     count = len(ranges)
     step = math.tau / count
-    corrected = [math.inf] * count
-    intensity = [0.0] * count if len(intensities) == count else []
+    values = np.asarray(ranges, dtype=np.float64)
+    selected = np.flatnonzero(np.asarray(keep, dtype=bool) & np.isfinite(values)
+                              & (values >= range_min) & (values <= range_max))
+    values = values[selected]
+    theta = np.asarray(delta, dtype=np.float64)[selected]
     cm, sm = math.cos(mount.yaw), math.sin(mount.yaw)
-    for i, distance in enumerate(ranges):
-        if not keep[i] or not math.isfinite(distance) or not range_min <= distance <= range_max:
-            continue
-        angle = angle_min + i*angle_increment + mount.yaw
-        x = mount.x + distance*math.cos(angle)
-        y = mount.y + distance*math.sin(angle)
-        c, s = math.cos(delta[i]), math.sin(delta[i])
-        x, y = c*x - s*y - mount.x, s*x + c*y - mount.y
-        new_distance = math.hypot(x, y)
-        if not range_min <= new_distance <= range_max:
-            continue
-        new_angle = math.atan2(-sm*x + cm*y, cm*x + sm*y)
-        j = math.floor(new_angle/step + 0.5) % count
-        if new_distance < corrected[j]:
-            corrected[j] = new_distance
-            if intensity:
-                intensity[j] = intensities[i]
-    return corrected, intensity
+    cb, sb = _beam_directions(count, angle_min, angle_increment, mount.yaw)
+    x, y = mount.x + values*cb[selected], mount.y + values*sb[selected]
+    c, s = np.cos(theta), np.sin(theta)
+    x, y = c*x - s*y - mount.x, s*x + c*y - mount.y
+    distance = np.hypot(x, y)
+    angle_bin = np.arctan2(-sm*x + cm*y, cm*x + sm*y)/step + 0.5
+    bins = np.floor(angle_bin).astype(np.intp) % count
+    nearest = np.full(count, math.inf)
+
+    # La trigonometría vectorial puede diferir en unas ULP. Resolver con
+    # math los casos donde esa diferencia puede cambiar un bin o una frontera.
+    guard = 64 * math.ulp(1.0) * (range_max + abs(mount.x) + abs(mount.y) + 1)
+
+    def recalculate(indices):
+        for k in indices:
+            distance[k], j = _scalar_ray(int(selected[k]), float(values[k]), angle_min,
+                                         angle_increment, float(theta[k]), mount, cm, sm, step)
+            bins[k] = j % count
+
+    angle_guard = guard / np.maximum(distance, guard) / step
+    recalculate(np.flatnonzero((np.abs(angle_bin - np.rint(angle_bin)) <= angle_guard)
+                               | (np.abs(distance - range_min) <= guard)
+                               | (np.abs(distance - range_max) <= guard)))
+    valid = (distance >= range_min) & (distance <= range_max)
+    np.minimum.at(nearest, bins[valid], distance[valid])
+    close = valid & (distance <= nearest[bins] + 2*guard)
+    ties = np.bincount(bins[close], minlength=count) > 1
+    if np.any(ties):
+        recalculate(np.flatnonzero(close & ties[bins]))
+        valid = (distance >= range_min) & (distance <= range_max)
+        nearest.fill(math.inf)
+        np.minimum.at(nearest, bins[valid], distance[valid])
+
+    intensity = []
+    if len(intensities) == count:
+        winners = np.full(count, count, dtype=np.intp)
+        best = valid & (distance == nearest[bins])
+        # En igualdades exactas la versión anterior conserva el primer eco.
+        np.minimum.at(winners, bins[best], selected[best])
+        nonempty = winners < count
+        intensity = np.zeros(count)
+        intensity[nonempty] = np.asarray(intensities)[winners[nonempty]]
+        intensity = intensity.tolist()
+    return nearest.tolist(), intensity
 
 
 def main(args=None):
@@ -240,7 +289,7 @@ def main(args=None):
                         raise ValueError("TF estático inválido, deskew sin salida")
                     if len(self.mounts) != 2:
                         raise NeedImu("faltan TF estáticos laser_link o imu_link")
-                    delta = yaw_deltas(list(self.imu), times, reference)
+                    delta = yaw_deltas(self.imu, times, reference)
                 except NeedImu as exc:
                     if time.monotonic() - queued < 0.35:
                         return
