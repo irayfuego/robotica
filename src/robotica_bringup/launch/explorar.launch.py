@@ -134,7 +134,10 @@ def _slam(context, *args, **kwargs):
         name='slam_toolbox', namespace='', output='screen',
         parameters=[LaunchConfiguration('slam_params').perform(context),
                     {'use_lifecycle_manager': False, 'use_sim_time': False,
-                     'transform_publish_period': periodo}])
+                     'transform_publish_period': periodo,
+                     # Sello de map->odom = último scan + esto. Con el grafo grande el SLAM
+                     # tarda en procesar y la TF se quedaba vieja: Nav2 abortaba las metas.
+                     'transform_timeout': 0.5}])
     configurar = EmitEvent(event=ChangeState(
         lifecycle_node_matcher=matches_action(slam),
         transition_id=Transition.TRANSITION_CONFIGURE))

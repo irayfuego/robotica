@@ -40,6 +40,12 @@ class Parametros:
     # Una frontera cuyas metas fallan `fallos_para_aparcar` veces (dentro de `radio_grupo_m`
     # de su centroide) se aparca; se vuelve a intentar una sola vez, al final.
     fallos_para_aparcar: int = 2
+    # Una meta que Nav2 rechaza en menos de `fallo_rapido_s` no dice nada de la frontera
+    # (suele ser la TF del SLAM atrasada un momento): se espera y se reintenta sin castigarla,
+    # hasta `max_fallos_rapidos` seguidos.
+    fallo_rapido_s: float = 3.0
+    max_fallos_rapidos: int = 3
+    espera_reintento_s: float = 5.0
     radio_grupo_m: float = 1.0
     dist_min_meta: float = 0.4
     timeout_meta_s: float = 90.0
@@ -472,6 +478,9 @@ class MaquinaExploracion:
         self.visitados = []          # [cx, cy, n] grupos ya visitados con éxito
         self.fallos_grupo = []       # [cx, cy, n] grupos con metas fallidas
         self.segunda_pasada = False
+        self.fallos_rapidos = 0
+        self.t_espera = 0.0
+        self.casa_pendiente = False  # reenviar la vuelta a casa cuando pase t_espera
         self.metas_ok = 0
         self.metas_fallidas = 0
         self.distancia_m = 0.0
@@ -541,15 +550,22 @@ class MaquinaExploracion:
         if self.estado == NAVEGANDO:
             m = self.meta
             self.meta = None
+            rapido = (not ok and t - self.t_meta < self.p.fallo_rapido_s
+                      and self.fallos_rapidos < self.p.max_fallos_rapidos)
             if ok:
                 self.metas_ok += 1
+                self.fallos_rapidos = 0
                 self._registrar_visita(m)
+            elif rapido:
+                self.fallos_rapidos += 1
+                self.t_espera = t + self.p.espera_reintento_s
             else:
                 self.metas_fallidas += 1
+                self.fallos_rapidos = 0
                 self._a_lista_negra(m)
                 self._registrar_fallo(m)
             self.estado = ELIGIENDO
-            self.motivo = 'meta_ok' if ok else 'meta_fallida'
+            self.motivo = 'meta_ok' if ok else ('fallo_rapido' if rapido else 'meta_fallida')
             self.mapa_nuevo = True
             self.ref_pos, self.ref_t = (self.x, self.y), t
             return []
@@ -565,7 +581,10 @@ class MaquinaExploracion:
                 self.motivo = 'fallo_al_volver'
                 self.meta = None
                 return []
-            return self._enviar_casa(t)
+            # Reintento tras una espera: un rechazo inmediato suele ser transitorio.
+            self.casa_pendiente = True
+            self.t_espera = t + self.p.espera_reintento_s
+            return []
         return []
 
     def tick(self, t):
@@ -634,6 +653,8 @@ class MaquinaExploracion:
         lim = self._limite(t)
         if lim:
             return self._iniciar_vuelta(lim, t, cancelar=False)
+        if t < self.t_espera:
+            return []
         if self.rejilla is None or self.x is None:
             if t - self.t_inicio > self.p.espera_mapa_s:
                 self.estado = FALLO
@@ -702,6 +723,11 @@ class MaquinaExploracion:
         return []
 
     def _tick_volviendo(self, t):
+        if self.casa_pendiente:
+            if t < self.t_espera:
+                return []
+            self.casa_pendiente = False
+            return self._enviar_casa(t)
         if t - self.t_meta > self.p.timeout_meta_s * 2 or \
                 t - self.ref_t > self.p.sin_progreso_s:
             # Contamos como fallo de la vuelta
@@ -719,6 +745,7 @@ class MaquinaExploracion:
         acc = [('cancelar_meta',)] if cancelar else []
         self.motivo_vuelta = motivo
         self.meta = None
+        self.casa_pendiente = False
         if not self.p.volver_al_final and motivo not in ('volver_solicitado',):
             self.estado = TERMINADO
             self.motivo = motivo
@@ -754,6 +781,7 @@ class MaquinaExploracion:
             'lista_negra': len(self.lista_negra),
             'aparcados': len(self._aparcados()),
             'segunda_pasada': self.segunda_pasada,
+            'fallos_rapidos': self.fallos_rapidos,
             'casa': None if self.casa is None else [round(v, 3) for v in self.casa],
             'meta': None if self.meta is None else
             [round(self.meta.x, 3), round(self.meta.y, 3), round(self.meta.yaw, 3)],

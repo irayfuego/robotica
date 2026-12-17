@@ -178,6 +178,7 @@ class TestExplorarLaunch(unittest.TestCase):
         self.assertEqual(slam.kwargs['executable'], 'async_slam_toolbox_node')
         self.assertEqual(slam.kwargs['parameters'][0], '/tmp/slam.yaml')
         self.assertEqual(slam.kwargs['parameters'][1]['transform_publish_period'], 0.05)
+        self.assertEqual(slam.kwargs['parameters'][1]['transform_timeout'], 0.5)
         self.assertIsInstance(configurar, EmitEvent)
         self.assertIsInstance(activar, RegisterEventHandler)
         sync = self.m._slam(ctx(slam_modo='sync'))[0]

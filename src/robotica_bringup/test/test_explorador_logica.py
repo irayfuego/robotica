@@ -434,8 +434,30 @@ class TestMaquina(unittest.TestCase):
     def test_resultado_fallido_a_lista_negra(self):
         m, sim = self._arrancar()
         m.tick(1.0)
-        self.assertEqual(m.resultado_meta(False, 2.0), [])
+        self.assertEqual(m.resultado_meta(False, 20.0), [])   # tras 19 s: fallo real
         self.assertEqual(m.estado, L.ELIGIENDO)
+        self.assertEqual(m.metas_fallidas, 1)
+        self.assertEqual(len(m.lista_negra), 1)
+
+    def test_fallo_rapido_no_castiga_y_espera(self):
+        m, sim = self._arrancar()
+        meta = m.tick(1.0)[0][1]
+        self.assertEqual(m.resultado_meta(False, 1.5), [])     # rechazo inmediato
+        self.assertEqual(m.motivo, 'fallo_rapido')
+        self.assertEqual(m.metas_fallidas, 0)
+        self.assertEqual(m.lista_negra, [])
+        self.assertEqual(m.tick(3.0), [])                      # espera antes de reintentar
+        acc = m.tick(1.5 + m.p.espera_reintento_s)
+        self.assertEqual(acc[0][0], 'enviar_meta')
+        self.assertAlmostEqual(acc[0][1].x, meta.x)            # la misma frontera
+        # Tras max_fallos_rapidos seguidos, el siguiente rechazo ya cuenta como fallo
+        t = 1.5 + m.p.espera_reintento_s
+        for _ in range(m.p.max_fallos_rapidos - 1):
+            m.resultado_meta(False, t + 0.5)
+            t += 0.5 + m.p.espera_reintento_s
+            self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
+        m.resultado_meta(False, t + 0.5)
+        self.assertEqual(m.motivo, 'meta_fallida')
         self.assertEqual(m.metas_fallidas, 1)
         self.assertEqual(len(m.lista_negra), 1)
 
@@ -466,11 +488,16 @@ class TestMaquina(unittest.TestCase):
         m.pose(4.0, 2.5, 0.0, 1.0)
         acc = m.volver(2.0)
         self.assertEqual([a[0] for a in acc], ['enviar_meta'])
+        t = 2.0
         for i in range(2):
-            acc = m.resultado_meta(False, 3.0 + i)
-            self.assertEqual([a[0] for a in acc], ['enviar_meta'])
+            t += 1.0
+            self.assertEqual(m.resultado_meta(False, t), [])      # espera antes de reintentar
             self.assertEqual(m.estado, L.VOLVIENDO)
-        self.assertEqual(m.resultado_meta(False, 9.0), [])
+            self.assertEqual(m.tick(t + 1.0), [])                 # aún esperando
+            t += m.p.espera_reintento_s
+            acc = m.tick(t)
+            self.assertEqual([a[0] for a in acc], ['enviar_meta'])
+        self.assertEqual(m.resultado_meta(False, t + 1.0), [])
         self.assertEqual(m.estado, L.FALLO)
         self.assertEqual(m.motivo, 'fallo_al_volver')
 
@@ -540,6 +567,7 @@ class TestMaquina(unittest.TestCase):
         for _ in range(2):                         # dos fallos en la misma frontera
             t += 1.0
             self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
+            t += 20.0
             m.resultado_meta(False, t)
         self.assertEqual(m.estado_dict()['aparcados'], 1)
         t += 1.0
@@ -550,6 +578,7 @@ class TestMaquina(unittest.TestCase):
         for _ in range(2):                         # segunda oportunidad: vuelve a fallar
             t += 1.0
             self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
+            t += 20.0
             m.resultado_meta(False, t)
         t += 1.0
         m.tick(t)                                  # ya no hay más pasadas: vuelve a casa
