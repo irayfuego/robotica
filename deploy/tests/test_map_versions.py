@@ -169,6 +169,10 @@ class SaveTests(unittest.TestCase):
         self.assertEqual(saver[:4], ["ros2", "run", "nav2_map_server", "map_saver_cli"])
         self.assertIn("--fmt", saver)
         self.assertEqual(saver[saver.index("--fmt") + 1], "pgm")
+        # La espera de /map debe ser holgada (por defecto 2 s, falla a menudo).
+        ros_args = saver[saver.index("--ros-args"):]
+        self.assertEqual(ros_args, ["--ros-args", "-p", "save_map_timeout:=10.0"])
+        self.assertLess(mv.MAP_WAIT_S + 5, mv.MAP_SAVER_TIMEOUT)
 
     def test_entorno_ros(self):
         env = mv.ros_env("/ws", {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ROS_LOCALHOST_ONLY": "1", "X": "y"})

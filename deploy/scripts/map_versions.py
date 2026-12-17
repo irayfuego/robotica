@@ -49,6 +49,9 @@ START_AT_FIRST_NODE = 1
 START_AT_GIVEN_POSE = 2
 SLAM_PACKAGE = "ros-jazzy-slam-toolbox"
 MAP_SAVER_TIMEOUT = 40
+# Espera de map_saver_cli a recibir /map. Su valor por defecto (2 s) es demasiado
+# justo: en un ensayo aislado fallo 10 de 17 veces; con 10 s, 0 de 17.
+MAP_WAIT_S = 10.0
 SERVICE_LIST_TIMEOUT = 20
 SERIALIZE_TIMEOUT = 60
 FILE_TIME_TOLERANCE = 2.0   # s, granularidad de mtime del sistema de ficheros
@@ -352,7 +355,9 @@ def save_version(maps_dir, label, note, runner, clock=time.time, mode=None):
 def _save_into(maps_dir, tmp, name, label, note, runner, clock, mode, t0):
     # 1) par de navegacion
     code, out = runner(["ros2", "run", "nav2_map_server", "map_saver_cli",
-                        "-f", os.path.join(tmp, name), "--fmt", "pgm"], MAP_SAVER_TIMEOUT)
+                        "-f", os.path.join(tmp, name), "--fmt", "pgm",
+                        "--ros-args", "-p", "save_map_timeout:=%.1f" % MAP_WAIT_S],
+                       MAP_SAVER_TIMEOUT)
     if code != 0:
         shutil.rmtree(tmp, ignore_errors=True)
         motivo = ("timeout de map_saver_cli (%ss)" % MAP_SAVER_TIMEOUT if code == TIMEOUT
