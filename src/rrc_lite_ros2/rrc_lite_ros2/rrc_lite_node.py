@@ -43,6 +43,7 @@ import struct
 
 import rclpy
 from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
@@ -382,11 +383,11 @@ def main(args=None):
     node = RrcLiteNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass   # SIGINT de launch: rclpy ya cerro el contexto
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        node.destroy_node()     # manda la parada a la placa
+        rclpy.try_shutdown()    # sin error si el contexto ya estaba cerrado
 
 
 if __name__ == '__main__':
