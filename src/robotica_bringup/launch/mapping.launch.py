@@ -84,6 +84,16 @@ def generate_launch_description():
         parameters=[{'enabled': True, 'input_timing': 'first_ray'}],
         remappings=[('/scan', '/scan_raw'), ('/scan_deskew', '/scan')])
 
+    # 2b. Ahorro: apaga el LIDAR en reposo (/lidar_status) y lo enciende con actividad
+    lidar_reposo_arg = DeclareLaunchArgument(
+        'lidar_reposo', default_value='true',
+        description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+    lidar_reposo_node = Node(
+        package='robotica_bringup', executable='lidar_reposo',
+        name='lidar_reposo', output='screen',
+        condition=IfCondition(LaunchConfiguration('lidar_reposo')),
+        parameters=[{'idle_timeout_s': 300.0}])
+
     # 3. Teleop: joy_node + teleop_twist_joy -> /cmd_vel DIRECTO
     #    (sin twist_mux; en mapeo no hay Nav2 ni collision_monitor)
     joy_node = Node(
@@ -131,7 +141,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         deskew_arg, drive_arg,
-        rrc_launch, lidar_launch, deskew_node,
+        lidar_reposo_arg,
+        rrc_launch, lidar_launch, deskew_node, lidar_reposo_node,
         joy_node, teleop_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,
         ekf_node, slam_launch, foxglove_bridge,

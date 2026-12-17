@@ -22,6 +22,7 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -74,6 +75,16 @@ def generate_launch_description():
         PythonLaunchDescriptionSource(
             os.path.join(lidar_dir, 'launch', 'lidar.launch.py')),
         launch_arguments={'port': '/dev/sc_mini'}.items())
+
+    # 2b. Ahorro: apaga el LIDAR en reposo (/lidar_status) y lo enciende con actividad
+    lidar_reposo_arg = DeclareLaunchArgument(
+        'lidar_reposo', default_value='true',
+        description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+    lidar_reposo_node = Node(
+        package='robotica_bringup', executable='lidar_reposo',
+        name='lidar_reposo', output='screen',
+        condition=IfCondition(LaunchConfiguration('lidar_reposo')),
+        parameters=[{'idle_timeout_s': 300.0}])
 
     # 3. EKF: /odom_raw + giroscopio -> TF odom->base_footprint
     ekf_node = Node(
@@ -135,7 +146,8 @@ def generate_launch_description():
     return LaunchDescription([
         map_arg, drive_arg,
         OpaqueFunction(function=_aviso_huella_2wd),
-        rrc_launch, lidar_launch,
+        lidar_reposo_arg,
+        rrc_launch, lidar_launch, lidar_reposo_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,
         ekf_node,
         twist_mux_node, teleop_launch, foxglove_bridge,

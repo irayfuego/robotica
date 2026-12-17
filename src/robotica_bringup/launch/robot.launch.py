@@ -66,6 +66,10 @@ def generate_launch_description():
         'drive', default_value='4wd', choices=['4wd', '2wd'],
         description='Traccion: 4wd (skid-steer) o 2wd (2 ruedas traseras + rueda loca)')
 
+    lidar_reposo_arg = DeclareLaunchArgument(
+        'lidar_reposo', default_value='true',
+        description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+
     slam         = LaunchConfiguration('slam')
     map_path     = LaunchConfiguration('map')
     use_camera   = LaunchConfiguration('use_camera')
@@ -88,6 +92,15 @@ def generate_launch_description():
             'port': '/dev/sc_mini',   # udev symlink CH340; fallback: /dev/ttyUSB0
         }.items(),
         condition=UnlessCondition(sim_mode),
+    )
+
+    # LIDAR en reposo: apaga el LIDAR (/lidar_status) tras un rato sin actividad
+    # (el topic de barridos es /scan, el predeterminado del driver)
+    lidar_reposo_node = Node(
+        package='robotica_bringup', executable='lidar_reposo',
+        name='lidar_reposo', output='screen',
+        condition=IfCondition(LaunchConfiguration('lidar_reposo')),
+        parameters=[{'idle_timeout_s': 300.0}],
     )
 
     # ── 3. Camara HuskyLens 2 (opcional) ──────────────────────────────────────
@@ -208,10 +221,12 @@ def generate_launch_description():
         sim_mode_arg,
         use_sim_time_arg,
         drive_arg,
+        lidar_reposo_arg,
 
         # Hardware (saltado en sim_mode)
         rrc_launch,
         ldlidar_launch,
+        lidar_reposo_node,
         huskylens_launch,
 
         # TFs
