@@ -130,6 +130,8 @@ class TestExplorarLaunch(unittest.TestCase):
         (contenedor,) = self.m._nav2(ctx())
         self.assertIsInstance(contenedor, ComposableNodeContainer)
         self.assertEqual(contenedor.kwargs['executable'], 'component_container_isolated')
+        # Sin el fichero en el contenedor, los costmaps (subnodos) usan valores por defecto.
+        self.assertEqual(contenedor.kwargs['parameters'], ['/tmp/nav2.yaml'])
         comps = {c.kwargs['name']: c.kwargs for c in contenedor.kwargs['composable_node_descriptions']}
         gestor = comps.pop('lifecycle_manager_navigation')['parameters'][0]
         self.assertTrue(gestor['autostart'])

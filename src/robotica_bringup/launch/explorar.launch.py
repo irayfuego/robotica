@@ -100,9 +100,13 @@ def _nav2(context, *args, **kwargs):
         componentes.append(ComposableNode(
             package='nav2_lifecycle_manager', plugin='nav2_lifecycle_manager::LifecycleManager',
             name='lifecycle_manager_navigation', parameters=[gestor]))
+        # El fichero de parámetros también va al contenedor (como hace nav2_bringup): a los
+        # componentes launch_ros solo les pasa los parámetros de su propio nombre, y sin esto
+        # los subnodos local_costmap/global_costmap se quedan con la configuración por defecto.
         return [ComposableNodeContainer(
             name='nav2_container', namespace='', package='rclcpp_components',
             executable='component_container_isolated', output='screen',
+            parameters=[params],
             composable_node_descriptions=componentes)]
     nodos = [Node(package=pkg, executable=name, name=name, output='screen',
                   parameters=[params], remappings=NAV2_REMAPEOS.get(name, []))
