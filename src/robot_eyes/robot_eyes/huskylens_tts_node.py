@@ -504,8 +504,10 @@ class HuskyLensTtsNode(Node if HAS_ROS else object):
         except Exception:
             duration = max(1.5, len(text.split()) / (self._speed / 60.0))
 
-        self.get_logger().info('TTS say (%s): "%s"'
-                               % ('local' if self._sink == 'local' else 'husky', text))
+        sink = 'local' if self._sink == 'local' else 'husky'
+        # Privacidad: la frase solo en DEBUG.
+        self.get_logger().info('TTS say (%s): %d caracteres.' % (sink, len(text)))
+        self.get_logger().debug('TTS say (%s): "%s"' % (sink, text))
 
         # Animar los ojos mientras suena la voz.
         m = String(); m.data = 'speaking'

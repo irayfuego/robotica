@@ -387,7 +387,9 @@ class GeminiClient:
                           if isinstance(p, dict)).strip()
         except Exception as e:
             if self._log:
-                self._log('Gemini sin texto: %s  body=%s' % (e, str(body)[:300]))
+                # Sin el cuerpo: podria contener parte de la conversacion.
+                self._log('Gemini sin texto: %s (respuesta de %d bytes)'
+                          % (type(e).__name__, len(str(body))))
             return None
         if not txt:
             return None
@@ -843,7 +845,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         El dispatch corre aqui, en el worker, para no bloquear la captura."""
         if not text or not self._running or self._voice_expired(deadline):
             return
-        self.get_logger().info('Voz: "%s"' % text)
+        # Privacidad: el texto solo en DEBUG; en INFO, cuantas palabras.
+        self.get_logger().info('Voz reconocida (%d palabras).' % len(text.split()))
+        self.get_logger().debug('Voz: "%s"' % text)
         self._publish(self._pub_raw, text)
         self._dispatch(text, captured)
 
@@ -1053,7 +1057,11 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._history.append({'role': 'user',  'text': instruction})
         self._history.append({'role': 'model', 'text': result['say'] or '(accion)'})
         self._history = self._history[-6:]
-        self.get_logger().info('Gemini -> %s' % result)
+        self.get_logger().info(
+            'Gemini -> emocion=%s comportamiento=%s respuesta=%d caracteres.'
+            % (result.get('emotion') or '-', result.get('behavior') or '-',
+               len(result.get('say') or '')))
+        self.get_logger().debug('Gemini -> %s' % result)
         return True
 
     # --------------------------------------------------------------- vision
@@ -1099,7 +1107,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._history.append({'role': 'user',  'text': instruction + ' [foto de la camara]'})
         self._history.append({'role': 'model', 'text': result['say'] or '(mira)'})
         self._history = self._history[-6:]
-        self.get_logger().info('Vision -> %s' % result.get('say', ''))
+        self.get_logger().info('Vision -> respuesta=%d caracteres.'
+                               % len(result.get('say') or ''))
+        self.get_logger().debug('Vision -> %s' % result.get('say', ''))
         return True
 
     def _capture_photo(self):

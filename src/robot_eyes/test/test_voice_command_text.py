@@ -51,7 +51,9 @@ class VoiceTest(unittest.TestCase):
         self.node._run_action = self.actions.append
         self.node._wants_vision = lambda _text: False
         self.node._dispatch_gemini = lambda text: self.queries.append(text) or True
-        self.node.get_logger = lambda: SimpleNamespace(info=lambda _msg: None, warn=self.logs.append)
+        self.infos, self.debugs = [], []
+        self.node.get_logger = lambda: SimpleNamespace(info=self.infos.append, warn=self.logs.append,
+                                                       debug=self.debugs.append)
 
     def test_only_initial_full_wake_activates(self):
         self.node._gemini = object()
