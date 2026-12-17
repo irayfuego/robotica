@@ -42,6 +42,21 @@ case "$DRIVE" in
      exit 1 ;;
 esac
 echo "$(date): traccion: $DRIVE"
+# LIDAR en reposo: segundos sin actividad antes de apagarlo (0 = nunca). Por defecto 300.
+# Un valor no valido NO aborta el arranque: se avisa y se usa 300.
+LIDAR_S=$(tr -d '[:space:]' 2>/dev/null < /home/mimavi/robot_lidar_reposo || true)
+LIDAR_S=${LIDAR_S:-300}
+case "$LIDAR_S" in
+  ''|*[!0-9]*) LIDAR_VALIDO=no ;;
+  *) if [ "${#LIDAR_S}" -le 4 ] && [ "$LIDAR_S" -le 3600 ]; then LIDAR_VALIDO=si; else LIDAR_VALIDO=no; fi ;;
+esac
+if [ "$LIDAR_VALIDO" != si ]; then
+    echo "$(date): AVISO: reposo del LIDAR no valido en /home/mimavi/robot_lidar_reposo: '$LIDAR_S' (use un entero entre 0 y 3600); uso 300"
+    LIDAR_S=300
+fi
+# Sin ceros a la izquierda (ni notacion octal rara): 007 -> 7
+LIDAR_S=$((10#$LIDAR_S))
+echo "$(date): lidar en reposo tras: $LIDAR_S s"
 # En MAPEO: ojos y voz PARADOS (foco absoluto de CPU en SLAM).
 # En navegacion/completo: ojos activos.
 if [ "$MODE" = "mapping" ] || [ "$MODE" = "navigation" ]; then
@@ -56,8 +71,8 @@ case "$MODE" in
               NAVP=/home/mimavi/robotica_ws/src/robotica_bringup/config/nav2_params.yaml
               sed -i "s|^\(\s*yaml_filename:\).*|\1 $MAP|" "$NAVP"
               echo "$(date): mapa para navegacion: $MAP"
-              exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" drive:="$DRIVE" ;;
-  full)       exec ros2 launch robotica_bringup robot.launch.py use_camera:=false drive:="$DRIVE" ;;
-  *)          exec ros2 launch robotica_bringup mapping.launch.py drive:="$DRIVE" ;;
+              exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" drive:="$DRIVE" lidar_reposo_s:="$LIDAR_S" ;;
+  full)       exec ros2 launch robotica_bringup robot.launch.py use_camera:=false drive:="$DRIVE" lidar_reposo_s:="$LIDAR_S" ;;
+  *)          exec ros2 launch robotica_bringup mapping.launch.py drive:="$DRIVE" lidar_reposo_s:="$LIDAR_S" ;;
 esac
 

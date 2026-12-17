@@ -5,7 +5,9 @@ import time
 import rclpy
 from action_msgs.msg import GoalStatusArray
 from geometry_msgs.msg import TwistStamped
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy,
                        qos_profile_sensor_data)
 from rclpy.signals import SignalHandlerOptions
@@ -13,7 +15,8 @@ from sensor_msgs.msg import Joy, LaserScan
 from std_msgs.msg import Bool, Empty, String, UInt16
 
 from robotica_bringup.lidar_reposo_logica import (
-    DetectorJoy, GIRANDO, LidarReposo, hay_movimiento, meta_activa)
+    DetectorJoy, GIRANDO, LidarReposo, hay_movimiento, meta_activa, validar_enabled,
+    validar_idle_timeout)
 
 
 class LidarReposoNode(Node):
@@ -63,10 +66,11 @@ class LidarReposoNode(Node):
         self.create_subscription(Bool, '/lidar_reposo/mantener', self._on_mantener, 10)
         self.create_subscription(Empty, '/lidar_reposo/despertar', self._on_despertar, 10)
 
+        self.add_on_set_parameters_callback(self._on_parametros)
         self.create_timer(0.5, self._on_timer)
         self._publicar_estado()
         self.get_logger().info(
-            'lidar_reposo listo: enabled=%s, reposo tras %g s sin actividad'
+            'lidar_reposo listo: enabled=%s, reposo tras %g s sin actividad (0 = nunca)'
             % (p('enabled').value, p('idle_timeout_s').value))
 
     # ── Entradas ──────────────────────────────────────────────────────────
@@ -92,6 +96,39 @@ class LidarReposoNode(Node):
 
     def _on_despertar(self, _msg):
         self._logica.actividad(time.monotonic(), 'petición de despertar')
+
+    def _on_parametros(self, params):
+        """enabled e idle_timeout_s se pueden cambiar en vivo; el resto, solo al arrancar."""
+        cambios = []
+        for par in params:
+            if par.name == 'enabled':
+                if par.type_ != Parameter.Type.BOOL:
+                    return SetParametersResult(successful=False,
+                                               reason='enabled debe ser booleano')
+                ok, motivo = validar_enabled(par.value)
+            elif par.name == 'idle_timeout_s':
+                if par.type_ != Parameter.Type.DOUBLE:
+                    return SetParametersResult(
+                        successful=False, reason='idle_timeout_s debe ser un número real (p. ej. 300.0)')
+                ok, motivo = validar_idle_timeout(par.value)
+            elif par.name in ('sleep_check_s', 'wake_check_s', 'joy_axis_threshold', 'scan_topic'):
+                return SetParametersResult(
+                    successful=False,
+                    reason='%s solo se puede fijar al arrancar el nodo' % par.name)
+            else:
+                continue
+            if not ok:
+                return SetParametersResult(successful=False, reason=motivo)
+            cambios.append((par.name, par.value))
+        # Todo validado: se aplica
+        ahora = time.monotonic()
+        for nombre, valor in cambios:
+            if nombre == 'enabled':
+                self._logica.set_enabled(ahora, valor)
+            else:
+                self._logica.set_idle_timeout(ahora, valor)
+            self.get_logger().info('parámetro %s = %s (aplicado en vivo)' % (nombre, valor))
+        return SetParametersResult(successful=True)
 
     # ── Salida ────────────────────────────────────────────────────────────
     def _on_timer(self):

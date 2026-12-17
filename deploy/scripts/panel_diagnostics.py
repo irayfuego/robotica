@@ -10,6 +10,7 @@ import time
 PERIOD = 5.0
 IDLE = 30.0
 SERVICES = ('robot-bringup.service', 'robot_eyes.service')
+LIDAR_REPOSO_ESTADOS = ('girando', 'parando', 'en_reposo', 'arrancando')
 ROS_NODES = {'voice': 'voice_command_node', 'eyes': 'robot_eyes_node', 'nav': 'bt_navigator'}
 
 
@@ -75,12 +76,15 @@ def services(run=subprocess.run):
 
 
 class RosObserver:
+    lidar_reposo = None   # último estado publicado por el nodo lidar_reposo (None = desconocido)
+
     def __init__(self):
         import rclpy
         from nav_msgs.msg import Odometry, Path as Plan
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
-        from rclpy.qos import qos_profile_sensor_data
+        from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy,
+                               qos_profile_sensor_data)
         from rclpy.signals import SignalHandlerOptions
         from sensor_msgs.msg import LaserScan
         from std_msgs.msg import String
@@ -102,6 +106,13 @@ class RosObserver:
             for key, (kind, topic, _) in self.topics.items():
                 self.node.create_subscription(kind, topic, self._record(key),
                                               qos_profile_sensor_data, raw=True)
+            # Estado del reposo del LIDAR: fiable + transient_local (el nodo lo publica así)
+            # para recibir el último valor aunque se publicara antes de suscribirnos.
+            estado_qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
+                                    reliability=ReliabilityPolicy.RELIABLE,
+                                    durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.node.create_subscription(String, '/lidar_reposo/estado',
+                                          self._record_lidar_reposo, estado_qos)
         except Exception:
             self.close()
             raise
@@ -110,6 +121,10 @@ class RosObserver:
         def seen(_):
             self.last[key] = time.monotonic()
         return seen
+
+    def _record_lidar_reposo(self, msg):
+        # Solo estados conocidos: cualquier otro texto se trata como desconocido
+        self.lidar_reposo = msg.data if msg.data in LIDAR_REPOSO_ESTADOS else None
 
     def close(self):
         if self.executor is not None:
@@ -129,6 +144,8 @@ class RosObserver:
             'activity': {key: {'recent': key in self.last and now - self.last[key] <= seconds,
                                'publisher': self.node.count_publishers(topic) > 0}
                          for key, (_, topic, seconds) in self.topics.items()},
+            # Sin el nodo vivo el último valor recibido ya no es fiable
+            'lidar_reposo': self.lidar_reposo if 'lidar_reposo' in names else None,
         }
 
 

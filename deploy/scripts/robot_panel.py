@@ -40,6 +40,9 @@ LOG_FILE = "/tmp/robot_bringup.log"
 MAPS_DIR = "/home/mimavi/maps"
 MODES = {"mapping": "Mapeo", "navigation": "Navegación", "full": "Completo"}
 EYES_YAML = WS + "/src/robot_eyes/config/robot_eyes_params.yaml"
+LIDAR_REPOSO_FILE = "/home/mimavi/robot_lidar_reposo"   # segundos sin actividad antes de apagar el LIDAR
+LIDAR_REPOSO_DEFECTO = 300
+LIDAR_REPOSO_VALORES = (0, 120, 300, 900, 1800)           # 0 = nunca apagar
 EMOTIONS = ("neutral", "happy", "sad", "surprised", "angry", "confused", "suspicious")
 
 _lock = threading.Lock()
@@ -207,12 +210,86 @@ def pgm_to_png(path, max_dim=900):
             + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b""))
 
 
-def panel_pub(*args):
-    """Publica en un topic de los ojos via el helper rclpy (~/panel_pub.py)."""
+def panel_pub(*args, timeout=15):
+    """Publica en un topic via el helper rclpy (~/panel_pub.py)."""
     import shlex
     q = " ".join(shlex.quote(a) for a in args)
     return sh("source /opt/ros/jazzy/setup.bash && "
-              "timeout 15 python3 /home/mimavi/panel_pub.py " + q, 25)
+              "timeout %d python3 /home/mimavi/panel_pub.py %s" % (timeout, q), timeout + 10)
+
+
+def get_lidar_reposo():
+    """Segundos de reposo del LIDAR guardados (300 si falta el fichero o no es valido)."""
+    try:
+        txt = open(LIDAR_REPOSO_FILE).read().strip()
+    except OSError:
+        return LIDAR_REPOSO_DEFECTO
+    if txt.isascii() and txt.isdigit() and len(txt) <= 4 and int(txt) <= 3600:
+        return int(txt)
+    return LIDAR_REPOSO_DEFECTO
+
+
+def lidar_wake_raw(espera=5):
+    """Despierta el LIDAR y espera hasta `espera` s a los barridos.
+
+    Devuelve (codigo, {"suscriptores": int|None, "barridos": bool, "estado": str|None}, salida).
+    """
+    code, out = panel_pub("lidar_wake", str(espera), timeout=int(espera) + 12)
+    m = re.search(r"(?m)^SUSCRIPTORES (\d+)", out)
+    b = re.search(r"(?m)^BARRIDOS (si|no)", out)
+    e = re.search(r"(?m)^ESTADO (\w+)", out)
+    return code, {"suscriptores": int(m.group(1)) if m else None,
+                  "barridos": bool(b and b.group(1) == "si"),
+                  "estado": e.group(1) if e else None}, out
+
+
+def despertar_lidar(espera=5):
+    """Despierta el LIDAR antes de una accion que necesita barridos. Nunca falla ni bloquea
+    mas de ~`espera`+unos segundos: si los barridos no llegan, la accion sigue igualmente."""
+    try:
+        return lidar_wake_raw(espera)[1]["barridos"]
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def lidar_wake():
+    code, info, out = lidar_wake_raw(5)
+    if info["suscriptores"] is None:
+        return 1, "No se pudo despertar el LIDAR: %s" % (out or "sin respuesta del helper ROS")
+    if not info["suscriptores"]:
+        if info["barridos"]:
+            return 0, ("El LIDAR ya está girando: el ahorro (nodo lidar_reposo) no está activo "
+                       "en este arranque.")
+        return 1, ("No hay nodo lidar_reposo escuchando y no llegan barridos: el robot está "
+                   "parado, arrancando o el LIDAR falla. Nada que despertar desde aquí.")
+    if info["barridos"]:
+        return 0, "LIDAR despierto: ya llegan barridos (estado: %s)." % (info["estado"] or "?")
+    return map_versions.PENDIENTE, (
+        "Petición de despertar enviada, pero aún no llegan barridos (estado: %s). "
+        "Puede tardar unos segundos: mira el diagnóstico del LIDAR." % (info["estado"] or "?"))
+
+
+def lidar_reposo_set(arg):
+    """Guarda el plazo de reposo del LIDAR (s) y lo aplica en vivo si el nodo esta corriendo."""
+    txt = str(arg).strip() if isinstance(arg, (str, int)) and not isinstance(arg, bool) else ""
+    if not (txt.isascii() and txt.isdigit()) or int(txt) not in LIDAR_REPOSO_VALORES:
+        return 1, "valor no permitido: %r (use uno de %s segundos; 0 = nunca apagar)" % (
+            arg, ", ".join(str(v) for v in LIDAR_REPOSO_VALORES))
+    segundos = int(txt)
+    try:
+        with open(LIDAR_REPOSO_FILE, "w") as f:
+            f.write("%d\n" % segundos)
+    except OSError as e:
+        return 1, "no se pudo guardar el ajuste: %s" % e
+    cuando = "nunca se apaga" if segundos == 0 else "se apaga tras %d s sin actividad" % segundos
+    code, out = map_versions.make_ros_runner(WS)(
+        map_versions._ros_query("param", "set", "/lidar_reposo", "idle_timeout_s", "%.1f" % segundos),
+        20)
+    if code == 0 and "ucce" in out.lower():   # "Set parameter successful"
+        return 0, "LIDAR: %s. Aplicado en vivo y guardado para los próximos arranques." % cuando
+    return map_versions.PARCIAL, (
+        "LIDAR: %s. Ajuste guardado, pero el nodo lidar_reposo no está corriendo o no lo aceptó: "
+        "se aplicará en el próximo arranque del robot. (%s)" % (cuando, out[-200:] or "sin salida"))
 
 
 def tts_config(voice, speed):
@@ -260,9 +337,17 @@ def do_action(action, arg):
                 raise ValueError("Se esperaba un objeto.")
         except (TypeError, ValueError) as e:
             return 1, "Parámetros de reanudación inválidos: %s" % e
+        # La reanudacion necesita barridos: despertar el LIDAR (si dormia) y esperar hasta 5 s.
+        # Solo si la peticion va a prosperar (modo Mapeo y confirmada); si no llegan, sigue igual.
+        if get_mode() == "mapping" and p.get("confirmacion") == p.get("name"):
+            despertar_lidar(5)
         return map_versions.resume_version(
             MAPS_DIR, p.get("name"), p.get("inicio"), p.get("pose"), p.get("confirmacion"),
             map_versions.make_ros_runner(WS), mode=get_mode())
+    if action == "lidar_wake":
+        return lidar_wake()
+    if action == "lidar_reposo_set":
+        return lidar_reposo_set(arg)
     if action == "map_note":
         try:
             p = json.loads(arg)
@@ -367,7 +452,16 @@ PAGE = """<!DOCTYPE html>
   <dt>LIDAR</dt><dd id="diag-lidar"></dd>
   <dt>Navegación</dt><dd id="diag-nav"></dd>
  </dl>
+ <button class="b-info" onclick="act('lidar_wake')">⏰ Despertar LIDAR</button>
  <small>Actividad recibida por el panel. Las señales de ojos y voz son eventos ocasionales.</small>
+</details>
+
+<details><summary>💤 LIDAR en reposo</summary>
+ <label>Apagar el LIDAR tras estar sin actividad (mando, movimiento o metas de Nav2)</label>
+ <select id="lidarreposo"></select>
+ <button class="b-save" onclick="act('lidar_reposo_set',document.getElementById('lidarreposo').value)">Aplicar (en vivo, sin reiniciar)</button>
+ <button class="b-info" onclick="act('lidar_wake')">⏰ Despertar LIDAR ahora</button>
+ <small>Ahorra batería y desgaste. Si el robot está parado, se enciende al tocar el mando o con el botón.</small>
 </details>
 
 <details open><summary>🚗 Modo del robot</summary>
@@ -451,6 +545,21 @@ function diagTopic(value){
  if(!value.publisher)return value.recent?'reciente; sin publicador actual':'sin publicador';
  return value.recent?'actividad reciente':'publicador sin actividad reciente';
 }
+function diagLidar(rest,scan){
+ const scans=`Barridos /scan: ${diagTopic(scan)}`;
+ if(rest==='en_reposo')return 'En reposo para ahorrar batería: se enciende al tocar el mando o con el botón Despertar';
+ if(rest==='arrancando')return `arrancando… (${scans})`;
+ if(rest==='parando')return `parando… (${scans})`;
+ return scans;
+}
+const lidarOpciones={0:'Nunca apagar',120:'2 minutos',300:'5 minutos',900:'15 minutos',1800:'30 minutos'};
+(function(){
+ const sel=document.getElementById('lidarreposo'),actual=__LIDAR_REPOSO__;
+ const valores=Object.keys(lidarOpciones).map(Number);
+ if(!valores.includes(actual))valores.push(actual);
+ valores.sort((x,y)=>x-y);
+ sel.innerHTML=valores.map(v=>`<option value="${v}"${v===actual?' selected':''}>${lidarOpciones[v]||v+' s'}</option>`).join('');
+})();
 async function refreshDiagnostics(){
  if(!diagPanel.open||document.hidden||diagLoading)return;
  diagLoading=true;
@@ -469,7 +578,7 @@ async function refreshDiagnostics(){
   const a=d.ros?.activity,n=d.ros?.nodes;
   diagText('voice',`Nodo ${diagNode(n?.voice)} · cambio de modo de voz: ${diagTopic(a?.voice)}`);
   diagText('eyes',`Servicio ${diagService(d.services['robot_eyes.service'])} · nodo ${diagNode(n?.eyes)} · animación: ${diagTopic(a?.eyes)}`);
-  diagText('lidar',`Barridos /scan: ${diagTopic(a?.scan)}`);
+  diagText('lidar',diagLidar(d.ros?.lidar_reposo,a?.scan));
   diagText('nav',`Base ${diagService(d.services['robot-bringup.service'])} · Nav2 ${diagNode(n?.nav)} · odometría: ${diagTopic(a?.odom)} · plan: ${diagTopic(a?.plan)}`);
  }catch(e){document.getElementById('diag-values').hidden=true;diagText('status','Diagnóstico no disponible.');}
  finally{diagLoading=false;}
@@ -552,7 +661,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
-            self._send(200, PAGE, "text/html; charset=utf-8")
+            self._send(200, PAGE.replace("__LIDAR_REPOSO__", str(get_lidar_reposo())),
+                       "text/html; charset=utf-8")
         elif u.path == "/diagnostico":
             self._send(200, json.dumps(_diagnostics.get()), "application/json; charset=utf-8")
         elif u.path == "/download":

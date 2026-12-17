@@ -24,6 +24,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 from rrc_lite_ros2.drive_profile import base_link_x
 
@@ -88,11 +89,15 @@ def generate_launch_description():
     lidar_reposo_arg = DeclareLaunchArgument(
         'lidar_reposo', default_value='true',
         description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
+    lidar_reposo_s_arg = DeclareLaunchArgument(
+        'lidar_reposo_s', default_value='300',
+        description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
     lidar_reposo_node = Node(
         package='robotica_bringup', executable='lidar_reposo',
         name='lidar_reposo', output='screen',
         condition=IfCondition(LaunchConfiguration('lidar_reposo')),
-        parameters=[{'idle_timeout_s': 300.0}])
+        parameters=[{'idle_timeout_s': ParameterValue(
+            LaunchConfiguration('lidar_reposo_s'), value_type=float)}])
 
     # 3. Teleop: joy_node + teleop_twist_joy -> /cmd_vel DIRECTO
     #    (sin twist_mux; en mapeo no hay Nav2 ni collision_monitor)
@@ -141,7 +146,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         deskew_arg, drive_arg,
-        lidar_reposo_arg,
+        lidar_reposo_arg, lidar_reposo_s_arg,
         rrc_launch, lidar_launch, deskew_node, lidar_reposo_node,
         joy_node, teleop_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,

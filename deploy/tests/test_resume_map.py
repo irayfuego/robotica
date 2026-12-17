@@ -168,6 +168,7 @@ class ResumeTests(unittest.TestCase):
     def test_panel_dispatch_and_bad_payload(self):
         with patch.object(robot_panel, "MAPS_DIR", self.root), \
              patch.object(robot_panel, "get_mode", return_value="mapping"), \
+             patch.object(robot_panel, "despertar_lidar", return_value=True), \
              patch.object(mv, "make_ros_runner", return_value=self.runner):
             self.assertEqual(robot_panel.do_action("resume_map", "[]")[0], mv.ERROR)
             bad = {"name": self.name, "inicio": "primer_nodo", "confirmacion": False}

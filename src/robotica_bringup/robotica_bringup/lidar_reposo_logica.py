@@ -18,6 +18,24 @@ MAX_INTENTOS_PARADA = 3
 ESTADOS_META_ACTIVA = (1, 2, 3)
 
 
+def validar_enabled(valor):
+    """(ok, motivo) para el parámetro `enabled`: solo booleanos."""
+    if not isinstance(valor, bool):
+        return False, 'enabled debe ser booleano'
+    return True, ''
+
+
+def validar_idle_timeout(valor):
+    """(ok, motivo) para `idle_timeout_s`: número finito >= 0 (0 = ahorro desactivado)."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return False, 'idle_timeout_s debe ser un número'
+    if valor != valor or valor in (float('inf'), float('-inf')):
+        return False, 'idle_timeout_s debe ser finito'
+    if valor < 0:
+        return False, 'idle_timeout_s debe ser >= 0 (0 = nunca apagar)'
+    return True, ''
+
+
 def hay_movimiento(valores):
     """True si alguna componente de una velocidad (cmd_vel) es distinta de 0."""
     return any(v != 0.0 for v in valores)
@@ -70,6 +88,33 @@ class LidarReposo:
         self._t_orden = now
         self._intentos = 0
 
+    @property
+    def ahorro_activo(self):
+        """True si el ahorro puede apagar el LIDAR: habilitado y plazo > 0 (0 = desactivado)."""
+        return self.enabled and self.idle_timeout_s > 0
+
+    # ── Cambios en vivo (parámetros) ──────────────────────────────────────
+    def set_enabled(self, now, flag):
+        ok, motivo = validar_enabled(flag)
+        if not ok:
+            raise ValueError(motivo)
+        antes = self.ahorro_activo
+        self.enabled = flag
+        self._tras_cambio(now, antes)
+
+    def set_idle_timeout(self, now, segundos):
+        ok, motivo = validar_idle_timeout(segundos)
+        if not ok:
+            raise ValueError(motivo)
+        antes = self.ahorro_activo
+        self.idle_timeout_s = float(segundos)
+        self._tras_cambio(now, antes)
+
+    def _tras_cambio(self, now, antes):
+        # Al (re)activar el ahorro el plazo cuenta desde ahora, no desde la última actividad
+        if self.ahorro_activo and not antes:
+            self._ultima_actividad = now
+
     # ── Eventos de entrada ────────────────────────────────────────────────
     def actividad(self, now, motivo='actividad'):
         self._ultima_actividad = now
@@ -114,14 +159,14 @@ class LidarReposo:
             motivo_despertar = motivo_despertar or 'Nav2 con meta en curso'
         elif self._mantener:
             motivo_despertar = motivo_despertar or 'petición de mantener encendido'
-        if not self.enabled:
+        if not self.ahorro_activo:
             motivo_despertar = motivo_despertar or 'ahorro desactivado'
 
-        quiere_despierto = (self._ocupado or self._mantener or not self.enabled
+        quiere_despierto = (self._ocupado or self._mantener or not self.ahorro_activo
                             or motivo_despertar is not None)
 
         if self.estado == GIRANDO:
-            if (self.enabled and not self._ocupado and not self._mantener
+            if (self.ahorro_activo and not self._ocupado and not self._mantener
                     and now - self._ultima_actividad >= self.idle_timeout_s):
                 ordenes.append(ORDEN_PARAR)
                 self._t_orden = now

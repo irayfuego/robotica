@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from robotica_bringup.lidar_reposo_logica import (
     ARRANCANDO, EN_REPOSO, GIRANDO, PARANDO, DetectorJoy, LidarReposo,
-    hay_movimiento, meta_activa)
+    hay_movimiento, meta_activa, validar_enabled, validar_idle_timeout)
 
 T = 300.0
 
@@ -160,6 +160,61 @@ class ReposoTest(unittest.TestCase):
         (estado, motivo), = l.pop_cambios()
         self.assertEqual(estado, PARANDO)
         self.assertIn('300', motivo)
+
+
+class CambiosEnVivoTest(unittest.TestCase):
+    def test_plazo_cero_equivale_a_desactivado(self):
+        l = LidarReposo(0.0, idle_timeout_s=0.0)
+        self.assertFalse(l.ahorro_activo)
+        self.assertEqual(l.tick(100 * T), ([], GIRANDO))
+
+    def test_plazo_cero_despierta_si_dormia(self):
+        l = dormida()
+        l.set_idle_timeout(T + 10, 0)
+        self.assertEqual(l.tick(T + 10), ([1], ARRANCANDO))
+        (_, _), (_, motivo) = l.pop_cambios()[-2:]
+        self.assertIn('desactivado', motivo)
+
+    def test_set_enabled_false_despierta_y_true_reinicia_plazo(self):
+        l = dormida()
+        l.set_enabled(T + 10, False)
+        self.assertEqual(l.tick(T + 10), ([1], ARRANCANDO))
+        l.barrido(T + 11)
+        l.set_enabled(T + 50, True)
+        self.assertEqual(l.tick(T + 50 + T - 1), ([], GIRANDO))
+        self.assertEqual(l.tick(T + 50 + T), ([2], PARANDO))
+
+    def test_cambiar_plazo_en_vivo(self):
+        l = nueva()
+        l.set_idle_timeout(10.0, 120)
+        self.assertEqual(l.idle_timeout_s, 120.0)
+        self.assertEqual(l.tick(119.0), ([], GIRANDO))   # cuenta desde la última actividad (0)
+        self.assertEqual(l.tick(120.0), ([2], PARANDO))
+
+    def test_reactivar_desde_cero_cuenta_desde_ahora(self):
+        l = LidarReposo(0.0, idle_timeout_s=0.0)
+        l.set_idle_timeout(1000.0, 120)
+        self.assertEqual(l.tick(1119.0), ([], GIRANDO))
+        self.assertEqual(l.tick(1120.0), ([2], PARANDO))
+
+    def test_setters_rechazan_valores_invalidos(self):
+        l = nueva()
+        for malo in (-1, -0.1, float('nan'), float('inf'), True, '300', None):
+            with self.assertRaises(ValueError, msg=repr(malo)):
+                l.set_idle_timeout(1.0, malo)
+        for malo in (1, 0, 'true', None, 1.0):
+            with self.assertRaises(ValueError, msg=repr(malo)):
+                l.set_enabled(1.0, malo)
+        self.assertEqual(l.idle_timeout_s, T)
+        self.assertTrue(l.enabled)
+
+    def test_validadores(self):
+        self.assertEqual(validar_idle_timeout(0), (True, ''))
+        self.assertEqual(validar_idle_timeout(300.0), (True, ''))
+        self.assertFalse(validar_idle_timeout(-5)[0])
+        self.assertFalse(validar_idle_timeout(False)[0])
+        self.assertTrue(validar_enabled(False)[0])
+        self.assertFalse(validar_enabled(1)[0])
 
 
 if __name__ == '__main__':

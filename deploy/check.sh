@@ -120,6 +120,31 @@ else
         else resultado no 1 "" "faltan nodos ROS (no esenciales):${FALTAN}"; fi
     fi
 
+    # LIDAR en reposo: si el ahorro (nodo /lidar_reposo) lo tiene apagado, la sonda de /scan
+    # daria un falso fallo. Se le pide despertar y se espera a que gire antes de medir.
+    if echo "${NODOS}" | grep -qx "/lidar_reposo"; then
+        if timeout 20 ros2 topic pub --once /lidar_reposo/despertar std_msgs/msg/Empty "{}" >/dev/null 2>&1; then
+            sleep 3
+            ESTADO_LIDAR=""
+            for _ in 1 2 3; do
+                ESTADO_LIDAR="$(timeout 5 ros2 topic echo --once --no-daemon --field data \
+                    --qos-reliability reliable --qos-durability transient_local \
+                    /lidar_reposo/estado 2>/dev/null | head -n1 || true)"
+                [ "${ESTADO_LIDAR}" = "girando" ] && break
+                sleep 1
+            done
+            if [ "${ESTADO_LIDAR}" = "girando" ]; then
+                ok "LIDAR en reposo: despertado para la prueba (estado: girando)"
+            else
+                aviso "LIDAR en reposo: peticion de despertar enviada pero el estado es '${ESTADO_LIDAR:-desconocido}' (si /scan falla abajo, revisa el LIDAR)"
+                AVISOS=$((AVISOS + 1))
+            fi
+        else
+            aviso "LIDAR en reposo: no se pudo publicar /lidar_reposo/despertar (la prueba de /scan puede fallar si dormia)"
+            AVISOS=$((AVISOS + 1))
+        fi
+    fi
+
     # Sonda de tasas: 6 s escuchando /scan /odom /imu/data_raw /joy
     SONDA="$(timeout 40 python3 - <<'PY' 2>/dev/null || true
 import time

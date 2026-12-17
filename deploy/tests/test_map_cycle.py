@@ -50,6 +50,7 @@ class MapCycleTests(unittest.TestCase):
         args = {"name": self.name, "inicio": "primer_nodo", "confirmacion": self.name}
         with patch.object(robot_panel, "MAPS_DIR", self.maps), \
              patch.object(robot_panel, "get_mode", return_value="mapping"), \
+             patch.object(robot_panel, "despertar_lidar", return_value=True), \
              patch.object(mv, "make_ros_runner", return_value=runner):
             return robot_panel.do_action("resume_map", json.dumps(args))
 
