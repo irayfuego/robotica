@@ -84,6 +84,14 @@ def generate_launch_description():
     lidar_reposo_s_arg = DeclareLaunchArgument(
         'lidar_reposo_s', default_value='300',
         description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
+    lidar_vigilante_arg = DeclareLaunchArgument(
+        'lidar_vigilante', default_value='true',
+        description='true: reinicia el driver del LIDAR si el USB se desconecta y reconecta')
+    lidar_vigilante_node = Node(
+        package='robotica_bringup', executable='lidar_vigilante',
+        name='lidar_vigilante', output='screen',
+        condition=IfCondition(LaunchConfiguration('lidar_vigilante')))
+
     lidar_reposo_node = Node(
         package='robotica_bringup', executable='lidar_reposo',
         name='lidar_reposo', output='screen',
@@ -151,8 +159,8 @@ def generate_launch_description():
     return LaunchDescription([
         map_arg, drive_arg,
         OpaqueFunction(function=_aviso_huella_2wd),
-        lidar_reposo_arg, lidar_reposo_s_arg,
-        rrc_launch, lidar_launch, lidar_reposo_node,
+        lidar_reposo_arg, lidar_reposo_s_arg, lidar_vigilante_arg,
+        rrc_launch, lidar_launch, lidar_reposo_node, lidar_vigilante_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,
         ekf_node,
         twist_mux_node, teleop_launch, foxglove_bridge,

@@ -27,6 +27,7 @@ setup(
         'console_scripts': [
             'lidar_deskew = robotica_bringup.lidar_deskew:main',
             'lidar_reposo = robotica_bringup.lidar_reposo:main',
+            'lidar_vigilante = robotica_bringup.lidar_vigilante:main',
         ],
     },
 )

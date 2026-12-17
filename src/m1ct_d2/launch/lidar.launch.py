@@ -54,6 +54,10 @@ def generate_launch_description():
         remappings=[
             ('scan', LaunchConfiguration('scan_topic')),
         ],
+        # El driver abre el puerto una sola vez: si el USB se desconecta se queda
+        # con el descriptor muerto. lidar_vigilante lo mata y este respawn lo relanza.
+        respawn=True,
+        respawn_delay=3.0,
     )
 
     return LaunchDescription([

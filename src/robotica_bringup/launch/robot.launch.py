@@ -16,7 +16,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -74,6 +74,10 @@ def generate_launch_description():
         'lidar_reposo_s', default_value='300',
         description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
 
+    lidar_vigilante_arg = DeclareLaunchArgument(
+        'lidar_vigilante', default_value='true',
+        description='true: reinicia el driver del LIDAR si el USB se desconecta y reconecta')
+
     slam         = LaunchConfiguration('slam')
     map_path     = LaunchConfiguration('map')
     use_camera   = LaunchConfiguration('use_camera')
@@ -107,6 +111,13 @@ def generate_launch_description():
         parameters=[{'idle_timeout_s': ParameterValue(
             LaunchConfiguration('lidar_reposo_s'), value_type=float)}],
     )
+
+    lidar_vigilante_node = Node(
+        package='robotica_bringup', executable='lidar_vigilante',
+        name='lidar_vigilante', output='screen',  # solo con hardware (no en sim_mode)
+        condition=IfCondition(PythonExpression([
+            "'", LaunchConfiguration('lidar_vigilante'), "' == 'true' and '",
+            sim_mode, "' != 'true'"])))
 
     # ── 3. Camara HuskyLens 2 (opcional) ──────────────────────────────────────
     huskylens_launch = IncludeLaunchDescription(
@@ -226,12 +237,13 @@ def generate_launch_description():
         sim_mode_arg,
         use_sim_time_arg,
         drive_arg,
-        lidar_reposo_arg, lidar_reposo_s_arg,
+        lidar_reposo_arg, lidar_reposo_s_arg, lidar_vigilante_arg,
 
         # Hardware (saltado en sim_mode)
         rrc_launch,
         ldlidar_launch,
         lidar_reposo_node,
+        lidar_vigilante_node,
         huskylens_launch,
 
         # TFs
