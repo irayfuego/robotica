@@ -18,6 +18,8 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+from panel_diagnostics import Diagnostics
+
 import map_versions  # guardado de mapas por versiones (misma carpeta que este script)
 
 # Entorno ROS 2 (en el Pi). Va antes de importar/lanzar nada de ROS.
@@ -41,6 +43,7 @@ EYES_YAML = WS + "/src/robot_eyes/config/robot_eyes_params.yaml"
 EMOTIONS = ("neutral", "happy", "sad", "surprised", "angry", "confused", "suspicious")
 
 _lock = threading.Lock()
+_diagnostics = Diagnostics()
 
 
 def sh(cmd, timeout=60):
@@ -354,6 +357,19 @@ PAGE = """<!DOCTYPE html>
 <button class="b-reset" onclick="act('reset_map')">🔄 Resetear mapa (reinicia modo actual)</button>
 <button class="b-info" onclick="act('status')">📊 Estado</button>
 
+<details id="diagnostics"><summary>Diagnóstico de solo lectura</summary>
+ <p id="diag-status" role="status">Abra esta sección para ver la última muestra.</p>
+ <dl id="diag-values" hidden>
+  <dt>CPU y memoria</dt><dd id="diag-system"></dd>
+  <dt>Micrófono</dt><dd id="diag-mic"></dd>
+  <dt>Voz</dt><dd id="diag-voice"></dd>
+  <dt>Ojos</dt><dd id="diag-eyes"></dd>
+  <dt>LIDAR</dt><dd id="diag-lidar"></dd>
+  <dt>Navegación</dt><dd id="diag-nav"></dd>
+ </dl>
+ <small>Actividad recibida por el panel. Las señales de ojos y voz son eventos ocasionales.</small>
+</details>
+
 <details open><summary>🚗 Modo del robot</summary>
  <button class="b-map" onclick="act('set_mode','mapping')">🗺️ MAPEO (SLAM + mando)</button>
  <button class="b-nav" onclick="act('set_mode','navigation')">🧭 NAVEGACIÓN (Nav2 + mapa activo)</button>
@@ -421,6 +437,45 @@ PAGE = """<!DOCTYPE html>
 <pre id="out">Pulsa un botón…</pre>
 <small>Foxglove: ws://192.168.1.233:8765 — tras reset/cambio de modo/velocidades, reconecta.</small>
 <script>
+const diagPanel=document.getElementById('diagnostics');
+let diagLoading=false;
+const unavailable='no disponible';
+function diagText(id,text){document.getElementById('diag-'+id).textContent=text;}
+function diagService(value){
+ return {active:'activo',inactive:'inactivo',activating:'iniciando',deactivating:'deteniéndose',
+         failed:'fallo',reloading:'recargando'}[value]||unavailable;
+}
+function diagNode(value){return value==null?unavailable:(value?'detectado':'no detectado');}
+function diagTopic(value){
+ if(!value)return unavailable;
+ if(!value.publisher)return value.recent?'reciente; sin publicador actual':'sin publicador';
+ return value.recent?'actividad reciente':'publicador sin actividad reciente';
+}
+async function refreshDiagnostics(){
+ if(!diagPanel.open||document.hidden||diagLoading)return;
+ diagLoading=true;
+ try{
+  const response=await fetch('/diagnostico',{cache:'no-store'});
+  if(!response.ok)throw new Error('HTTP');
+  const {sample:d,age_seconds:age}=await response.json();
+  document.getElementById('diag-values').hidden=!d;
+  if(!d){diagText('status','Preparando la primera muestra…');return;}
+  diagText('status',`Muestra de hace ${age} s`);
+  const ram=d.memory?`${d.memory.available_mib} de ${d.memory.total_mib} MiB disponibles`:unavailable;
+  diagText('system',`CPU ${d.cpu_percent==null?unavailable:d.cpu_percent+' %'} · memoria ${ram}`);
+  const m=d.mic;
+  diagText('mic',!m?unavailable:(!m.streams?'Sin captura ALSA registrada':
+   `${m.streams} entrada(s) ALSA · ${m.running===true?'captura en curso':m.running===false?'sin captura en curso':'estado de captura no disponible'}`));
+  const a=d.ros?.activity,n=d.ros?.nodes;
+  diagText('voice',`Nodo ${diagNode(n?.voice)} · cambio de modo de voz: ${diagTopic(a?.voice)}`);
+  diagText('eyes',`Servicio ${diagService(d.services['robot_eyes.service'])} · nodo ${diagNode(n?.eyes)} · animación: ${diagTopic(a?.eyes)}`);
+  diagText('lidar',`Barridos /scan: ${diagTopic(a?.scan)}`);
+  diagText('nav',`Base ${diagService(d.services['robot-bringup.service'])} · Nav2 ${diagNode(n?.nav)} · odometría: ${diagTopic(a?.odom)} · plan: ${diagTopic(a?.plan)}`);
+ }catch(e){document.getElementById('diag-values').hidden=true;diagText('status','Diagnóstico no disponible.');}
+ finally{diagLoading=false;}
+}
+diagPanel.addEventListener('toggle',refreshDiagnostics);
+setInterval(refreshDiagnostics,5000);
 function val(id){return parseFloat(document.getElementById(id).value)}
 async function act(a, arg){
  const w=document.getElementById('wrap'), o=document.getElementById('out');
@@ -498,6 +553,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
+        elif u.path == "/diagnostico":
+            self._send(200, json.dumps(_diagnostics.get()), "application/json; charset=utf-8")
         elif u.path == "/download":
             q = parse_qs(u.query)
             name = q.get("name", [""])[0]
