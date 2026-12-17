@@ -43,7 +43,6 @@ import struct
 
 import rclpy
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
@@ -379,6 +378,8 @@ class RrcLiteNode(Node):
 
 
 def main(args=None):
+    # Import local: las pruebas sustituyen rclpy por un modulo simulado.
+    from rclpy.executors import ExternalShutdownException
     rclpy.init(args=args)
     node = RrcLiteNode()
     try:
