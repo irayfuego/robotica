@@ -173,6 +173,14 @@ class SaveTests(unittest.TestCase):
         ros_args = saver[saver.index("--ros-args"):]
         self.assertEqual(ros_args, ["--ros-args", "-p", "save_map_timeout:=10.0"])
         self.assertLess(mv.MAP_WAIT_S + 5, mv.MAP_SAVER_TIMEOUT)
+        listado = [c for c in r.calls if c[:3] == ["ros2", "service", "list"]][0]
+        self.assertEqual(listado[-3:], ["--no-daemon", "--spin-time", str(mv.DISCOVERY_SPIN_S)])
+
+    def test_tipos_de_servicio(self):
+        out = ("/slam_toolbox/deserialize_map [slam_toolbox/srv/DeserializePoseGraph]\n"
+               "/a [x/srv/Y]\nbasura\n/b [z/srv/W] extra")
+        self.assertEqual(mv._service_types(out), {
+            "/slam_toolbox/deserialize_map": "slam_toolbox/srv/DeserializePoseGraph", "/a": "x/srv/Y"})
 
     def test_entorno_ros(self):
         env = mv.ros_env("/ws", {"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST", "ROS_LOCALHOST_ONLY": "1", "X": "y"})

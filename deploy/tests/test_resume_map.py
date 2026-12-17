@@ -19,7 +19,12 @@ ACK = "requester: making request: ...\n\nresponse:\nslam_toolbox.srv.Deserialize
 
 class ResumeRunner:
     def __init__(self, state=(0, "active [3]"), service=(0, mv.DESERIALIZE_TYPE), call=(0, ACK)):
-        self.responses = {"lifecycle": state, "type": service, "call": call}
+        code, kind = service
+        listing = "/otro/servicio [std_srvs/srv/Empty]"
+        if code == 0 and "/" in kind and " " not in kind:
+            listing += "\n%s [%s]" % (mv.DESERIALIZE_SERVICE, kind)
+        self.responses = {"lifecycle": state, "list": (code, listing if code == 0 else kind),
+                          "call": call}
         self.calls = []
 
     def __call__(self, argv, timeout):
@@ -60,6 +65,8 @@ class ResumeTests(unittest.TestCase):
                                    "initial_pose": {"x": 0, "y": 0, "theta": 0}})
         self.assertEqual(timeout, mv.DESERIALIZE_TIMEOUT)
         self.assertEqual(len(self.runner.calls), 3)
+        for argv, _ in self.runner.calls[:2]:      # consultas sin el daemon de ros2
+            self.assertEqual(argv[-3:], ["--no-daemon", "--spin-time", str(mv.DISCOVERY_SPIN_S)])
         self.assertEqual(saved, {p.name: p.read_bytes() for p in self.folder.iterdir()})
 
     def test_given_pose_converts_degrees_and_uses_mapping_type_2(self):

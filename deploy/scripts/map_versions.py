@@ -52,6 +52,9 @@ MAP_SAVER_TIMEOUT = 40
 # Espera de map_saver_cli a recibir /map. Su valor por defecto (2 s) es demasiado
 # justo: en un ensayo aislado fallo 10 de 17 veces; con 10 s, 0 de 17.
 MAP_WAIT_S = 10.0
+# Consultas al grafo ROS sin el daemon de ros2: recien arrancado (tras reiniciar, o en
+# otro dominio) devuelve listados incompletos y el grafo salia como "no disponible".
+DISCOVERY_SPIN_S = 3
 SERVICE_LIST_TIMEOUT = 20
 SERIALIZE_TIMEOUT = 60
 FILE_TIME_TOLERANCE = 2.0   # s, granularidad de mtime del sistema de ficheros
@@ -287,8 +290,23 @@ def _clean_stale_tmp(maps_dir, max_age=3600):
         pass
 
 
+def _ros_query(*args):
+    """argv de una consulta ros2 que descubre por si misma, sin usar el daemon."""
+    return ["ros2", *args, "--no-daemon", "--spin-time", str(DISCOVERY_SPIN_S)]
+
+
+def _service_types(out):
+    """Salida de `ros2 service list -t` -> {servicio: tipo}."""
+    found = {}
+    for line in out.splitlines():
+        m = re.fullmatch(r"\s*(/\S+)\s+\[([^\]\s]+)\]\s*", line)
+        if m:
+            found[m.group(1)] = m.group(2)
+    return found
+
+
 def _graph_service_available(runner):
-    code, out = runner(["ros2", "service", "list"], SERVICE_LIST_TIMEOUT)
+    code, out = runner(_ros_query("service", "list"), SERVICE_LIST_TIMEOUT)
     if code != 0:
         return False, "no se pudo consultar los servicios ROS (codigo %d: %s)" % (code, _tail(out, 150))
     if SERIALIZE_SERVICE not in [l.strip() for l in out.splitlines()]:
@@ -519,11 +537,11 @@ def resume_version(maps_dir, ident, start, pose, confirmation, runner, mode):
     except (OSError, ValueError, OverflowError) as exc:
         return ERROR, "No se solicitó retomar: %s" % exc
 
-    code, out = runner(["ros2", "lifecycle", "get", "/slam_toolbox"], SERVICE_LIST_TIMEOUT)
+    code, out = runner(_ros_query("lifecycle", "get", "/slam_toolbox"), SERVICE_LIST_TIMEOUT)
     if code != 0 or "active [3]" not in map(str.strip, out.splitlines()):
         return ERROR, "No se solicitó retomar: SLAM Toolbox no está activo (%s)." % _tail(out, 150)
-    code, out = runner(["ros2", "service", "type", DESERIALIZE_SERVICE], SERVICE_LIST_TIMEOUT)
-    if code != 0 or out.strip() != DESERIALIZE_TYPE:
+    code, out = runner(_ros_query("service", "list", "-t"), SERVICE_LIST_TIMEOUT)
+    if code != 0 or _service_types(out).get(DESERIALIZE_SERVICE) != DESERIALIZE_TYPE:
         return ERROR, "No se solicitó retomar: servicio ROS ausente o de tipo inesperado (%s)." % _tail(out, 150)
     request = json.dumps({"filename": prefix, "match_type": match_type, "initial_pose": initial_pose},
                          allow_nan=False)
