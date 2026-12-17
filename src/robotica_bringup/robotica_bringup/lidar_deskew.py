@@ -172,6 +172,7 @@ def reproject(ranges, intensities, angle_min, angle_increment,
 def main(args=None):
     """Nodo opcional de entrada /scan y salida /scan_deskew."""
     import rclpy
+    from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.node import Node
     from rclpy.qos import (
         DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data,
@@ -189,6 +190,9 @@ def main(args=None):
             self.mode = self.declare_parameter("input_timing", "legacy").value
             self.delay = self.declare_parameter("stamp_delay_sec", -1.0).value
             phase_deg = self.declare_parameter("legacy_phase_cw_deg", -1.0).value
+            # El ejecutor por defecto de rclpy gasta en esta Pi ~3x más CPU que el
+            # cálculo (medido: 34 % frente a 11 % de un núcleo con EventsExecutor).
+            self.events_executor = self.declare_parameter("events_executor", True).value
             self.phase = math.radians(phase_deg)
             if not self.enabled:
                 self.get_logger().info("Deskew desactivado; /scan sigue siendo la entrada de SLAM.")
@@ -328,13 +332,27 @@ def main(args=None):
                 out.ranges, out.intensities = ranges, intensities
                 self.pub.publish(out)
 
+    def make_executor(node):
+        if node.events_executor:
+            try:
+                from rclpy.experimental import EventsExecutor
+                return EventsExecutor()
+            except ImportError:
+                node.get_logger().warn("EventsExecutor no disponible; uso el ejecutor normal.")
+        return SingleThreadedExecutor()
+
     rclpy.init(args=args)
     node = DeskewNode()
+    executor = None
     try:
         if node.enabled:
-            rclpy.spin(node)
-    except KeyboardInterrupt:
+            executor = make_executor(node)
+            executor.add_node(node)
+            executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
