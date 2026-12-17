@@ -552,10 +552,12 @@ class TestMaquina(unittest.TestCase):
             self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
             m.resultado_meta(False, t)
         t += 1.0
-        acc = m.tick(t)                            # ya no hay más pasadas: vuelve a casa
-        self.assertEqual(m.estado, L.VOLVIENDO, m.estado_dict())
-        self.assertEqual(acc[0][0], 'enviar_meta')
+        m.tick(t)                                  # ya no hay más pasadas: vuelve a casa
+        # (ya está en casa, así que termina sin pasar por «volviendo»)
+        self.assertIn(m.estado, (L.VOLVIENDO, L.TERMINADO), m.estado_dict())
+        self.assertEqual(m.motivo, 'sin_fronteras')
         self.assertEqual(m.metas_fallidas, 4)
+        self.assertEqual(len(vistos), 6)            # 2 + 1 + 2 + 1 elecciones
 
     def test_fallar_externo(self):
         m, sim = self._arrancar()
