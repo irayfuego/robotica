@@ -191,6 +191,8 @@ class TestNav2ExplorarYaml(unittest.TestCase):
         self.assertNotIn('VoxelLayer', self.txt)
         self.assertNotIn('amcl', self.txt)
         self.assertIn('allow_unknown: false', self.seccion('planner_server'))
+        # '' deja el árbol de comportamiento vacío: toda meta falla («Empty Tree»).
+        self.assertNotRegex(self.txt, r"(?m)^\s+default_nav_to_pose_bt_xml:")
         bs = self.seccion('behavior_server')
         self.assertIn("behavior_plugins: ['spin', 'backup', 'wait']", bs)
 

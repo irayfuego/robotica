@@ -21,9 +21,8 @@ bt_navigator:
       plugin: 'nav2_bt_navigator::NavigateToPoseNavigator'
     navigate_through_poses:
       plugin: 'nav2_bt_navigator::NavigateThroughPosesNavigator'
-    # Árbol de comportamiento por defecto
-    default_nav_to_pose_bt_xml: ''
-    default_nav_through_poses_bt_xml: ''
+    # Árbol de comportamiento: sin default_nav_*_bt_xml Nav2 usa el suyo por defecto.
+    # OJO: ponerlos a '' deja el árbol vacío («Empty Tree») y toda meta falla.
     error_code_names:
       - compute_path_error_code
       - follow_path_error_code

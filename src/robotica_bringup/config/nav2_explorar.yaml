@@ -31,7 +31,8 @@ bt_navigator:
     navigators: ['navigate_to_pose']
     navigate_to_pose:
       plugin: 'nav2_bt_navigator::NavigateToPoseNavigator'
-    default_nav_to_pose_bt_xml: ''   # árbol por defecto: replanifica a 1 Hz con recuperaciones
+    # Sin default_nav_to_pose_bt_xml: así Nav2 usa su árbol por defecto (replanifica a 1 Hz
+    # con recuperaciones). OJO: ponerlo a '' NO es «por defecto», deja el árbol vacío.
     error_code_names:
       - compute_path_error_code
       - follow_path_error_code
