@@ -37,6 +37,10 @@ class Parametros:
     alcance_sensor: float = 2.5
     escala_m: float = 3.0
     radio_lista_negra: float = 0.5
+    # Una frontera cuyas metas fallan `fallos_para_aparcar` veces (dentro de `radio_grupo_m`
+    # de su centroide) se aparca; se vuelve a intentar una sola vez, al final.
+    fallos_para_aparcar: int = 2
+    radio_grupo_m: float = 1.0
     dist_min_meta: float = 0.4
     timeout_meta_s: float = 90.0
     sin_progreso_s: float = 30.0
@@ -335,7 +339,8 @@ def elegir_meta(rejilla, pose_robot, casa, lista_negra, params,
                 presupuesto_m=INF, grupos_ignorados=()):
     """Elige la mejor posición desde la que observar fronteras.
 
-    pose_robot, casa: (x, y, yaw). lista_negra / grupos_ignorados: listas de (x, y).
+    pose_robot, casa: (x, y, yaw). lista_negra: lista de (x, y). grupos_ignorados: lista de
+    (x, y) o (x, y, radio); sin radio se usa radio_lista_negra.
     Devuelve (Meta | None, motivo). motivo = '' si hay meta; si no:
       'sin_fronteras'   no hay grupos de frontera (mapa explorado)
       'robot_atrapado'  el robot no tiene celda transitable cerca
@@ -344,9 +349,10 @@ def elegir_meta(rejilla, pose_robot, casa, lista_negra, params,
     """
     p = params
     res = rejilla.res
+    ign = [(q[0], q[1], q[2] if len(q) > 2 else p.radio_lista_negra) for q in grupos_ignorados]
     grupos = [g for g in fronteras(rejilla, p.min_frontera_celdas, p)
-              if not any(math.hypot(g.centroide[0] - gx, g.centroide[1] - gy)
-                         < p.radio_lista_negra for gx, gy in grupos_ignorados)]
+              if not any(math.hypot(g.centroide[0] - gx, g.centroide[1] - gy) < gr
+                         for gx, gy, gr in ign)]
     n_grupos = len(grupos)
     if n_grupos == 0:
         return None, 'sin_fronteras'
@@ -464,6 +470,8 @@ class MaquinaExploracion:
         self.ref_t = 0.0
         self.lista_negra = []
         self.visitados = []          # [cx, cy, n] grupos ya visitados con éxito
+        self.fallos_grupo = []       # [cx, cy, n] grupos con metas fallidas
+        self.segunda_pasada = False
         self.metas_ok = 0
         self.metas_fallidas = 0
         self.distancia_m = 0.0
@@ -539,6 +547,7 @@ class MaquinaExploracion:
             else:
                 self.metas_fallidas += 1
                 self._a_lista_negra(m)
+                self._registrar_fallo(m)
             self.estado = ELIGIENDO
             self.motivo = 'meta_ok' if ok else 'meta_fallida'
             self.mapa_nuevo = True
@@ -596,9 +605,27 @@ class MaquinaExploracion:
                 return
         self.visitados.append([cx, cy, 1])
 
+    def _registrar_fallo(self, meta):
+        if meta is None or meta.centroide_grupo is None:
+            return
+        cx, cy = meta.centroide_grupo
+        r = max(self.p.radio_lista_negra, self.p.radio_grupo_m)
+        for v in self.fallos_grupo:
+            if math.hypot(v[0] - cx, v[1] - cy) < r:
+                v[2] += 1
+                return
+        self.fallos_grupo.append([cx, cy, 1])
+
+    def _aparcados(self):
+        return [(v[0], v[1]) for v in self.fallos_grupo
+                if v[2] >= self.p.fallos_para_aparcar]
+
     def _ignorados(self):
-        # Un grupo visitado con éxito 2 veces y que sigue ahí no se resuelve (p. ej. cristal)
-        return [(v[0], v[1]) for v in self.visitados if v[2] >= 2]
+        # Un grupo visitado con éxito 2 veces y que sigue ahí no se resuelve (p. ej. cristal).
+        # Los aparcados por fallos se ignoran con un radio mayor (su centroide se desplaza).
+        r = max(self.p.radio_lista_negra, self.p.radio_grupo_m)
+        return ([(v[0], v[1]) for v in self.visitados if v[2] >= 2]
+                + [(cx, cy, r) for cx, cy in self._aparcados()])
 
     def _presupuesto(self):
         return max(0.0, (self.p.distancia_max_m - self.distancia_m) / self.p.factor_reserva)
@@ -619,6 +646,13 @@ class MaquinaExploracion:
         self.ms_eleccion = (time.perf_counter() - t0) * 1000.0
         self.mapa_nuevo = False
         if meta is None:
+            if not self.segunda_pasada and self._aparcados():
+                # Antes de volver, una segunda oportunidad a las fronteras aparcadas.
+                self.segunda_pasada = True
+                self.fallos_grupo = []
+                self.motivo = 'segunda_pasada'
+                self.mapa_nuevo = True
+                return []
             if motivo == 'sin_fronteras':
                 self.fronteras_pendientes = 0
             if self.p.volver_al_final:
@@ -647,6 +681,7 @@ class MaquinaExploracion:
         if fallo:
             self.metas_fallidas += 1
             self._a_lista_negra(self.meta)
+            self._registrar_fallo(self.meta)
             self.meta = None
             self.estado = ELIGIENDO
             self.motivo = fallo
@@ -717,6 +752,8 @@ class MaquinaExploracion:
             'ms_eleccion': round(self.ms_eleccion, 1),
             'reintentos_volver': self.reintentos,
             'lista_negra': len(self.lista_negra),
+            'aparcados': len(self._aparcados()),
+            'segunda_pasada': self.segunda_pasada,
             'casa': None if self.casa is None else [round(v, 3) for v in self.casa],
             'meta': None if self.meta is None else
             [round(self.meta.x, 3), round(self.meta.y, 3), round(self.meta.yaw, 3)],

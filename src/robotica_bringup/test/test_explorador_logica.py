@@ -272,6 +272,24 @@ class TestElegirMeta(unittest.TestCase):
                                                m2.centroide_grupo[1] - ign[0][1]),
                                     P.radio_lista_negra)
 
+    def test_grupos_ignorados_con_radio(self):
+        real, con = self._mapa_parcial()
+        r = rejilla_desde(con)
+        pose = (3.0, 4.0, 0.0)
+        m1, _ = L.elegir_meta(r, pose, pose, [], P)
+        cx, cy = m1.centroide_grupo
+        # A 0,8 m del centroide: con el radio por defecto (0,5) no lo ignora; con 1,0 sí.
+        cerca = (cx + 0.8, cy)
+        todos = L.fronteras(r, P.min_frontera_celdas, P)
+        m_def, _ = L.elegir_meta(r, pose, pose, [], P, grupos_ignorados=[cerca])
+        self.assertIsNotNone(m_def)
+        m_rad, mot = L.elegir_meta(r, pose, pose, [], P, grupos_ignorados=[cerca + (1.0,)])
+        if m_rad is not None:
+            self.assertGreaterEqual(math.hypot(m_rad.centroide_grupo[0] - cerca[0],
+                                               m_rad.centroide_grupo[1] - cerca[1]), 1.0)
+        else:
+            self.assertTrue(len(todos) >= 1, mot)
+
     def test_tiempo_mapa_300(self):
         real = mundo_habitaciones(300, 300)
         # reescala simple: casa 300x300 con tabiques
@@ -498,6 +516,46 @@ class TestMaquina(unittest.TestCase):
         m, sim = self._arrancar()
         self.assertEqual(m.iniciar((0, 0, 0), 5.0), [])
         self.assertEqual(m.casa[0], 1.0)
+
+    def test_aparca_frontera_con_fallos_y_segunda_pasada(self):
+        vistos = []
+        metas = iter([(3.0, 2.5), (3.3, 2.6), (3.1, 2.4), (3.2, 2.5)])
+
+        def elegir(rej, pose, casa, ln, p, presupuesto, ign):
+            vistos.append(list(ign))
+            if any(len(q) > 2 and math.hypot(q[0] - 3.0, q[1] - 2.5) < q[2] for q in ign):
+                return None, 'sin_fronteras'
+            try:
+                cx, cy = next(metas)
+            except StopIteration:
+                return None, 'sin_fronteras'
+            return L.Meta(cx, cy, 0.0, centroide_grupo=(cx, cy), n_fronteras=1), 'ok'
+
+        sim = Sim(mundo_chico(), 1.0, 2.5)
+        m = L.MaquinaExploracion(L.Parametros(), elegir=elegir)
+        m.nuevo_mapa(sim.rejilla())
+        m.pose(sim.x, sim.y, 0.0, 0.0)
+        m.iniciar((sim.x, sim.y, 0.0), 0.0)
+        t = 0.0
+        for _ in range(2):                         # dos fallos en la misma frontera
+            t += 1.0
+            self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
+            m.resultado_meta(False, t)
+        self.assertEqual(m.estado_dict()['aparcados'], 1)
+        t += 1.0
+        self.assertEqual(m.tick(t), [])            # aparcada -> segunda pasada
+        self.assertEqual(m.motivo, 'segunda_pasada')
+        self.assertTrue(m.segunda_pasada)
+        self.assertEqual(m.estado, L.ELIGIENDO)
+        for _ in range(2):                         # segunda oportunidad: vuelve a fallar
+            t += 1.0
+            self.assertEqual(m.tick(t)[0][0], 'enviar_meta')
+            m.resultado_meta(False, t)
+        t += 1.0
+        acc = m.tick(t)                            # ya no hay más pasadas: vuelve a casa
+        self.assertEqual(m.estado, L.VOLVIENDO, m.estado_dict())
+        self.assertEqual(acc[0][0], 'enviar_meta')
+        self.assertEqual(m.metas_fallidas, 4)
 
     def test_fallar_externo(self):
         m, sim = self._arrancar()

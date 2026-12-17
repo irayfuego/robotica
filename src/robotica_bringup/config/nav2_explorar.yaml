@@ -164,8 +164,10 @@ global_costmap:
           inf_is_valid: false
       inflation_layer:
         plugin: 'nav2_costmap_2d::InflationLayer'
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.35
+        # Más ancho y suave que en el local: el plan pasa por el centro de puertas y
+        # pasillos en vez de rozar los marcos (en el piso simulado se atascaba ahí).
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.55
       always_send_full_costmap: false
 
 planner_server:
