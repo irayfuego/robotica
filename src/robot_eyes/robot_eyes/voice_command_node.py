@@ -58,6 +58,7 @@ import wave
 try:
     import rclpy
     from rclpy.node import Node
+    from rclpy.clock import Clock, ClockType
     from std_msgs.msg import String
     HAS_ROS = True
 except ImportError:
@@ -457,6 +458,10 @@ class GeminiClient:
 # --------------------------------------------------------------------------- #
 class VoiceCommandNode(Node if HAS_ROS else object):
 
+    _conv_started = float('-inf')
+    _running = True
+    _LOCAL_TTL = 6.0
+    _SLOT_TTL = 8.0
     _MAX_SPEECH_MUTE_SEC = 60.0  # por reproducción, incluido el margen anti-eco
 
     def __init__(self):
@@ -551,6 +556,8 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._speaking_until = 0.0
         self._speech_hint = None
         self._running = True
+        self._slot_locks = [threading.Lock(), threading.Lock()]
+        self._slot_generation = [0, 0]
         # Estado del modo conversacion (feature 'mantener charla 30s').
         self._conv_until = 0.0      # timestamp hasta el que seguimos "en charla"
         self._history = []          # turnos [{'role','text'}] para memoria del LLM
@@ -595,6 +602,8 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._queue = queue.Queue(maxsize=8)
 
         if self._enabled:
+            self.create_timer(0.25, self._conversation_tick,
+                              clock=Clock(clock_type=ClockType.STEADY_TIME))
             threading.Thread(target=self._record_loop, daemon=True).start()
             threading.Thread(target=self._worker_loop, daemon=True).start()
             mic = ('INMP441 local %s' % self._alsa_dev if self._source == 'local'
@@ -638,7 +647,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                 self._speaking_until = 0.0
                 self._mute_until = max(self._mute_until, now + self._mute_marg)
                 if self._conv_until > now:
-                    self._conv_until = now + self._conv_sec
+                    self._renew_conversation_locked(now)
 
     def _muted(self):
         now = time.monotonic()
@@ -650,6 +659,38 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         if expired:
             self.get_logger().warn('TTS sin speaking_stop: expiró el silencio de reproducción.')
         return muted
+
+    def _expire_conversation_locked(self, now):
+        if 0 < self._conv_until <= now:
+            self._conv_until = 0.0
+            self._publish(self._pub_behavior, 'conversation_stop')
+
+    def _renew_conversation_locked(self, now):
+        if self._conv_sec <= 0 or not self._running:
+            return
+        self._expire_conversation_locked(now)
+        if self._conv_until == 0:
+            self._conv_started = now
+        deadline = now + self._conv_sec
+        if deadline > self._conv_until:
+            self._conv_until = deadline
+            self._publish(self._pub_behavior, 'conversation_start')
+
+    def _conversation_tick(self):
+        with self._mute_lock:
+            self._expire_conversation_locked(time.monotonic())
+
+    def _enqueue(self, payload, captured, ttl, generation=None):
+        try:
+            self._queue.put_nowait((payload, captured, time.monotonic() + ttl, generation))
+        except queue.Full:
+            self.get_logger().warn('Cola de voz llena: descartada la entrada nueva.')
+
+    def _voice_expired(self, deadline):
+        expired = time.monotonic() >= deadline
+        if expired:
+            self.get_logger().warn('Entrada de voz caducada; descartada.')
+        return expired
 
     # ------------------------------------------------------------ grabacion
     def _record_loop(self):
@@ -684,6 +725,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
             rec = KaldiRecognizer(self._model, self._rate)
             rec.SetWords(False)
             rs_state = None          # estado del resample (streaming)
+            speech_started = None
             partial_on = False       # ya se ha senalado 'listening' esta frase
             try:
                 while self._running:
@@ -698,6 +740,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                             rec.SetWords(False)
                             rs_state = None
                             partial_on = False
+                            speech_started = None
                         continue
                     # 48 kHz S32 estereo -> 16 kHz mono 16-bit con ganancia.
                     # L/R del INMP441 a GND -> canal izquierdo.
@@ -711,15 +754,15 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                         text = json.loads(rec.Result()).get('text', '').strip()
                         partial_on = False
                         if text:
-                            try:
-                                self._queue.put_nowait(text)
-                            except queue.Full:
-                                pass
+                            captured = speech_started if speech_started is not None else time.monotonic()
+                            self._enqueue(text, captured, self._LOCAL_TTL)
+                        speech_started = None
                     elif not partial_on:
                         p = json.loads(rec.PartialResult()).get('partial', '').strip()
                         if p:
                             # Feedback inmediato: ojos atentos al detectar voz.
                             partial_on = True
+                            speech_started = time.monotonic()
                             self._publish(self._pub_behavior, 'listening')
             except Exception as e:
                 self.get_logger().warn('captura local fallo: %s' % e)
@@ -744,17 +787,28 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                 time.sleep(0.2)
             if not self._running:
                 break
-            self._start_recording(slot)
+            locked = self._slot_locks[slot]
+            if not locked.acquire(blocking=False):
+                slot = 1 - slot
+                time.sleep(0.20)
+                continue
+            try:
+                self._slot_generation[slot] += 1
+                generation = self._slot_generation[slot]
+                captured = time.monotonic()
+                started = self._start_recording(slot)
+            except Exception:
+                self.get_logger().warn('Falló el inicio de grabación Husky.')
+                started = False
+            finally:
+                locked.release()
             # El firmware tarda ~3s EXTRA en finalizar el MP3 tras la ventana;
             # lanzar otra grabacion antes ABORTA la anterior (medido: 5s de
             # audio -> fichero visible a los ~8s). De ahi el margen.
             time.sleep(self._window + self._margin)
             # Si la ventana cayo en periodo de mute (TTS), se descarta.
-            if not self._muted():
-                try:
-                    self._queue.put_nowait(slot)
-                except queue.Full:
-                    pass
+            if started and self._running and not self._muted():
+                self._enqueue(slot, captured, self._SLOT_TTL, generation)
             slot = 1 - slot
 
     def _start_recording(self, slot):
@@ -764,6 +818,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
              'filename': 'voice_rec_%d.mp3' % slot})
         if not ok:
             self.get_logger().warn('start_recording_audio fallo: %s' % info)
+        return ok
 
     # ----------------------------------------------------------- procesado
     def _worker_loop(self):
@@ -773,22 +828,24 @@ class VoiceCommandNode(Node if HAS_ROS else object):
             except queue.Empty:
                 continue
             try:
-                if self._source == 'local':
-                    self._handle_text(item)     # item = texto ya transcrito
+                payload, captured, deadline, generation = item
+                if not self._running or self._voice_expired(deadline):
+                    continue
+                if generation is None:
+                    self._handle_text(payload, captured, deadline)
                 else:
-                    self._process_husky(item)   # item = slot (descarga + Vosk)
+                    self._process_husky(payload, captured, deadline, generation)
             except Exception as e:
                 self.get_logger().warn('Procesado de voz fallo: %s' % e)
 
-    def _handle_text(self, text):
+    def _handle_text(self, text, captured, deadline):
         """Publica y despacha un texto ya reconocido (camino local streaming).
         El dispatch corre aqui, en el worker, para no bloquear la captura."""
-        if not text:
+        if not text or not self._running or self._voice_expired(deadline):
             return
         self.get_logger().info('Voz: "%s"' % text)
-        m = String(); m.data = text
-        self._pub_raw.publish(m)
-        self._dispatch(text)
+        self._publish(self._pub_raw, text)
+        self._dispatch(text, captured)
 
     def _open_ssh_master(self):
         """Abre (o reabre) la conexion SSH maestra reusable hacia la HuskyLens."""
@@ -799,58 +856,57 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         except Exception:
             pass
 
-    def _process_husky(self, slot):
+    def _process_husky(self, slot, captured, deadline, generation):
         base = 'voice_rec_%d.mp3' % slot
         mp3 = os.path.join(self._tmp, base)
         wav = os.path.join(self._tmp, 'voice_rec_%d.wav' % slot)
 
+        try:
+            with self._slot_locks[slot]:
+                if self._slot_generation[slot] != generation:
+                    self.get_logger().warn('Slot de voz sobrescrito; descartado.')
+                    return
+                if self._voice_expired(deadline) or not self._fetch_husky(base, mp3, deadline):
+                    return
+            if self._voice_expired(deadline):
+                return
+            subprocess.run(
+                ['sox', mp3, '-r', str(self._rate), '-c', '1', '-b', '16', wav],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=max(.01, deadline - time.monotonic()))
+            if not self._voice_expired(deadline):
+                self._finish(wav, captured, deadline)
+        finally:
+            self._cleanup(mp3, wav)
+
+    def _fetch_husky(self, base, mp3, deadline):
         # Traer el MP3 con 'ssh cat' sobre la conexion maestra (un solo
         # round-trip de datos, mucho mas rapido que scp en esta WiFi). Con
         # reintentos por si el fichero tarda unas decimas en finalizar.
         remote = "%s/%s" % (self._audio_dir, base)
         ok = False
         for attempt in range(3):
+            if self._voice_expired(deadline):
+                return False
             with open(mp3, 'wb') as fh:
                 r = subprocess.run(
                     ['ssh'] + self._ssh_cm + ['%s@%s' % (self._ssh_user, self._host),
                                               "cat '%s'" % remote],
-                    stdout=fh, stderr=subprocess.DEVNULL, timeout=15)
+                    stdout=fh, stderr=subprocess.DEVNULL,
+                    timeout=max(.01, deadline - time.monotonic()))
             if r.returncode == 0 and os.path.getsize(mp3) > 0:
                 ok = True
                 break
             time.sleep(0.5)
         if not ok:
             self.get_logger().warn('No se pudo traer %s tras 3 intentos' % base)
+        return ok
+
+    def _finish(self, wav, captured, deadline):
+        if not self._has_speech(wav) or self._voice_expired(deadline):
             return
-
-        # MP3 -> WAV 16k mono 16-bit (formato que Vosk necesita)
-        subprocess.run(
-            ['sox', mp3, '-r', str(self._rate), '-c', '1', '-b', '16', wav],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=20)
-        self._finish(wav)
-
-    def _finish(self, wav):
-        """VAD -> feedback visual -> Vosk -> NLU. Recibe un WAV 16k mono 16-bit
-        (comun a la captura local y a la de la HuskyLens)."""
-        # VAD por energia: descarta silencio
-        if not self._has_speech(wav):
-            self._cleanup(wav)
-            return
-
-        # Feedback visual inmediato: los ojos "se espabilan" en cuanto se
-        # detecta voz, antes de transcribir (la cara de "te he oido").
         self._publish(self._pub_behavior, 'listening')
-
-        text = self._transcribe(wav)
-        self._cleanup(wav)
-        if not text:
-            return
-
-        self.get_logger().info('Voz: "%s"' % text)
-        m = String(); m.data = text
-        self._pub_raw.publish(m)
-        self._dispatch(text)
+        self._handle_text(self._transcribe(wav), captured, deadline)
 
     def _has_speech(self, wav_path):
         try:
@@ -902,7 +958,7 @@ class VoiceCommandNode(Node if HAS_ROS else object):
             return None
         return ' '.join(words[i + len(wake):]) or norm
 
-    def _dispatch(self, text):
+    def _dispatch(self, text, captured=None):
         """NLU hibrido para no malgastar la cuota de Gemini:
           - Si el texto no empieza por el wake-word (se admite antes un saludo
             corto: 'oye robot', 'hola robot'): SOLO reglas locales (gratis,
@@ -919,7 +975,13 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         #  - empieza por la wake-word ('robot ...', 'oye robot ...'), o
         #  - seguimos dentro de la ventana de conversacion (no hay que repetir
         #    'robot' en cada frase). Cada respuesta del LLM reinicia la ventana.
-        in_conv = time.monotonic() < self._conv_until
+        with self._mute_lock:
+            now = time.monotonic()
+            self._expire_conversation_locked(now)
+            if captured is not None and captured < self._conv_started:
+                self.get_logger().warn('Frase anterior a la conversación actual; descartada.')
+                return
+            in_conv = now < self._conv_until
         engaged = False
         instruction = norm
         wake_instruction = self._wake_instruction(norm)
@@ -936,15 +998,22 @@ class VoiceCommandNode(Node if HAS_ROS else object):
             # Acuse inmediato de "te he oido" ANTES de llamar al LLM: bip corto
             # + ojos pensando. Asi se sabe que cogio la instruccion y no se
             # repite. (El bip lo emite el TTS por /robot/tts_control.)
-            self._publish(self._pub_tts_ctrl, 'beep:ack')
-            self._publish(self._pub_behavior, 'thinking_loop')
-            if self._wants_vision(instruction):
-                ok = self._vision_flow(instruction)      # "que ves" -> camara
-            else:
-                ok = self._dispatch_gemini(instruction)  # (puede pedir foto)
-            self._publish(self._pub_behavior, 'thinking_loop_stop')
+            try:
+                self._publish(self._pub_tts_ctrl, 'beep:ack')
+                self._publish(self._pub_behavior, 'thinking_loop')
+                if self._wants_vision(instruction):
+                    ok = self._vision_flow(instruction)
+                else:
+                    ok = self._dispatch_gemini(instruction)
+            except Exception:
+                # Si alguna salida ya pudo publicarse, no repetir con reglas.
+                self.get_logger().warn('Fallo al aplicar la respuesta de voz; turno descartado.')
+                return
+            finally:
+                self._publish(self._pub_behavior, 'thinking_loop_stop')
             if ok:
-                self._conv_until = time.monotonic() + self._conv_sec
+                with self._mute_lock:
+                    self._renew_conversation_locked(time.monotonic())
                 return
             norm = instruction              # fallo del LLM -> reglas
         elif engaged:
@@ -956,7 +1025,11 @@ class VoiceCommandNode(Node if HAS_ROS else object):
     def _dispatch_gemini(self, instruction):
         """Llama a Gemini (con memoria de la conversacion) y publica el
         resultado. True si tuvo exito."""
-        result = self._gemini.dispatch(instruction, history=self._history)
+        try:
+            result = self._gemini.dispatch(instruction, history=self._history)
+        except Exception:
+            self.get_logger().warn('Fallo de Gemini antes de la respuesta.')
+            return False
         if result is None:
             self.get_logger().warn('Gemini fallo; usando reglas de palabras clave.')
             return False
@@ -1000,12 +1073,18 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         lo que ve. Devuelve True salvo error irrecuperable (para no caer a
         reglas y repetir la frase)."""
         self._publish(self._pub_tts_ctrl, 'beep:wait')   # "procesando"
-        img = self._capture_photo()
+        try:
+            img = self._capture_photo()
+        except Exception:
+            img = None
         if img is None:
             self._publish(self._pub_say, 'No he podido usar la camara ahora mismo.')
             return True
-        result = self._gemini.dispatch_vision(img, instruction=instruction,
-                                              history=self._history)
+        try:
+            result = self._gemini.dispatch_vision(img, instruction=instruction,
+                                                  history=self._history)
+        except Exception:
+            result = None
         if result is None:
             self._publish(self._pub_say, 'No consigo distinguir lo que hay.')
             return True
@@ -1137,7 +1216,11 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                 pass
 
     def shutdown(self):
-        self._running = False
+        with self._mute_lock:
+            self._running = False
+            if self._conv_until:
+                self._conv_until = 0.0
+                self._publish(self._pub_behavior, 'conversation_stop')
 
 
 def main(args=None):
