@@ -103,7 +103,7 @@ Todos viven en `robotica_bringup/launch/`:
 - **Mantén RB** pulsado = "hombre muerto" (sin él no se mueve).
 - **Stick izquierdo**: adelante/atrás (+ lateral).
 - **Stick derecho (horizontal)**: girar.
-- **LB**: turbo.
+- **LB**: sin función (el turbo está desactivado por seguridad).
 
 ---
 
