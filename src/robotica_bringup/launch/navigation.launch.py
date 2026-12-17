@@ -82,7 +82,7 @@ def generate_launch_description():
         'lidar_reposo', default_value='true',
         description='true: apaga el LIDAR tras un rato en reposo y lo enciende con actividad')
     lidar_reposo_s_arg = DeclareLaunchArgument(
-        'lidar_reposo_s', default_value='300',
+        'lidar_reposo_s', default_value='0',
         description='Segundos sin actividad antes de apagar el LIDAR (0 = nunca apagarlo)')
     lidar_vigilante_arg = DeclareLaunchArgument(
         'lidar_vigilante', default_value='true',

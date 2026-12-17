@@ -31,10 +31,10 @@ class ReposoSetTests(unittest.TestCase):
         return run, calls
 
     def test_valor_por_defecto_si_falta_o_es_invalido(self):
-        self.assertEqual(robot_panel.get_lidar_reposo(), 300)
+        self.assertEqual(robot_panel.get_lidar_reposo(), 0)
         for texto, esperado in (("0\n", 0), ("900", 900), (" 120 \n", 120), ("600", 600),
-                                ("", 300), ("abc", 300), ("-5", 300), ("3601", 300),
-                                ("1.5", 300), ("99999", 300)):
+                                ("", 0), ("abc", 0), ("-5", 0), ("3601", 0),
+                                ("1.5", 0), ("99999", 0)):
             with self.subTest(texto=texto):
                 self.file.write_text(texto, encoding="ascii")
                 self.assertEqual(robot_panel.get_lidar_reposo(), esperado)
@@ -201,7 +201,7 @@ class ObservadorTests(unittest.TestCase):
 class PaginaTests(unittest.TestCase):
     def test_textos_y_controles(self):
         page = robot_panel.PAGE
-        self.assertIn('En reposo para ahorrar batería: se enciende al tocar el mando o con el botón Despertar', page)
+        self.assertIn('En pausa (sin barridos; el motor sigue girando): se reanuda al tocar el mando o con el botón Despertar', page)
         self.assertIn('arrancando…', page)
         self.assertIn('parando…', page)
         self.assertIn("act('lidar_wake')", page)

@@ -41,7 +41,7 @@ MAPS_DIR = "/home/mimavi/maps"
 MODES = {"mapping": "Mapeo", "navigation": "Navegación", "full": "Completo"}
 EYES_YAML = WS + "/src/robot_eyes/config/robot_eyes_params.yaml"
 LIDAR_REPOSO_FILE = "/home/mimavi/robot_lidar_reposo"   # segundos sin actividad antes de apagar el LIDAR
-LIDAR_REPOSO_DEFECTO = 300
+LIDAR_REPOSO_DEFECTO = 0     # desactivado: la pausa no ahorra bateria (el motor sigue girando)
 LIDAR_REPOSO_VALORES = (0, 120, 300, 900, 1800)           # 0 = nunca apagar
 EMOTIONS = ("neutral", "happy", "sad", "surprised", "angry", "confused", "suspicious")
 
@@ -219,7 +219,7 @@ def panel_pub(*args, timeout=15):
 
 
 def get_lidar_reposo():
-    """Segundos de reposo del LIDAR guardados (300 si falta el fichero o no es valido)."""
+    """Segundos de reposo del LIDAR guardados (0 = desactivado si falta el fichero o no es valido)."""
     try:
         txt = open(LIDAR_REPOSO_FILE).read().strip()
     except OSError:
@@ -258,7 +258,7 @@ def lidar_wake():
         return 1, "No se pudo despertar el LIDAR: %s" % (out or "sin respuesta del helper ROS")
     if not info["suscriptores"]:
         if info["barridos"]:
-            return 0, ("El LIDAR ya está girando: el ahorro (nodo lidar_reposo) no está activo "
+            return 0, ("El LIDAR ya está girando: la pausa (nodo lidar_reposo) no está activa "
                        "en este arranque.")
         return 1, ("No hay nodo lidar_reposo escuchando y no llegan barridos: el robot está "
                    "parado, arrancando o el LIDAR falla. Nada que despertar desde aquí.")
@@ -281,7 +281,7 @@ def lidar_reposo_set(arg):
             f.write("%d\n" % segundos)
     except OSError as e:
         return 1, "no se pudo guardar el ajuste: %s" % e
-    cuando = "nunca se apaga" if segundos == 0 else "se apaga tras %d s sin actividad" % segundos
+    cuando = "nunca se pausa" if segundos == 0 else "pausa sus barridos tras %d s sin actividad" % segundos
     code, out = map_versions.make_ros_runner(WS)(
         map_versions._ros_query("param", "set", "/lidar_reposo", "idle_timeout_s", "%.1f" % segundos),
         20)
@@ -456,12 +456,12 @@ PAGE = """<!DOCTYPE html>
  <small>Actividad recibida por el panel. Las señales de ojos y voz son eventos ocasionales.</small>
 </details>
 
-<details><summary>💤 LIDAR en reposo</summary>
- <label>Apagar el LIDAR tras estar sin actividad (mando, movimiento o metas de Nav2)</label>
+<details><summary>⏸️ Pausa del LIDAR</summary>
+ <label>Pausar los barridos del LIDAR tras estar sin actividad (mando, movimiento o metas de Nav2)</label>
  <select id="lidarreposo"></select>
  <button class="b-save" onclick="act('lidar_reposo_set',document.getElementById('lidarreposo').value)">Aplicar (en vivo, sin reiniciar)</button>
  <button class="b-info" onclick="act('lidar_wake')">⏰ Despertar LIDAR ahora</button>
- <small>Ahorra batería y desgaste. Si el robot está parado, se enciende al tocar el mando o con el botón.</small>
+ <small>No ahorra batería: el motor del LIDAR sigue girando (≈1,5 W). Solo libera algo de CPU de la Pi. Desactivado por defecto.</small>
 </details>
 
 <details open><summary>🚗 Modo del robot</summary>
@@ -547,12 +547,12 @@ function diagTopic(value){
 }
 function diagLidar(rest,scan){
  const scans=`Barridos /scan: ${diagTopic(scan)}`;
- if(rest==='en_reposo')return 'En reposo para ahorrar batería: se enciende al tocar el mando o con el botón Despertar';
+ if(rest==='en_reposo')return 'En pausa (sin barridos; el motor sigue girando): se reanuda al tocar el mando o con el botón Despertar';
  if(rest==='arrancando')return `arrancando… (${scans})`;
  if(rest==='parando')return `parando… (${scans})`;
  return scans;
 }
-const lidarOpciones={0:'Nunca apagar',120:'2 minutos',300:'5 minutos',900:'15 minutos',1800:'30 minutos'};
+const lidarOpciones={0:'Nunca pausar',120:'2 minutos',300:'5 minutos',900:'15 minutos',1800:'30 minutos'};
 (function(){
  const sel=document.getElementById('lidarreposo'),actual=__LIDAR_REPOSO__;
  const valores=Object.keys(lidarOpciones).map(Number);

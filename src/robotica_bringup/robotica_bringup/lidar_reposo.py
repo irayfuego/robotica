@@ -1,4 +1,8 @@
-"""Nodo que apaga el LIDAR en reposo y lo enciende con actividad (ver lidar_reposo_logica)."""
+"""Nodo que pausa los barridos del LIDAR en reposo y los reanuda con actividad (ver lidar_reposo_logica).
+
+Ojo: la orden de parada del driver solo corta los datos; el motor sigue girando y el
+consumo no baja (medido: 310 mA en ambos casos). Por eso viene desactivado (plazo 0).
+"""
 import signal
 import time
 
@@ -23,7 +27,7 @@ class LidarReposoNode(Node):
     def __init__(self):
         super().__init__('lidar_reposo')
         self.declare_parameter('enabled', True)
-        self.declare_parameter('idle_timeout_s', 300.0)
+        self.declare_parameter('idle_timeout_s', 0.0)
         self.declare_parameter('sleep_check_s', 3.0)
         self.declare_parameter('wake_check_s', 5.0)
         self.declare_parameter('joy_axis_threshold', 0.3)
