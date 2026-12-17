@@ -9,7 +9,7 @@ import test_voice_command_text as fixtures
 PKG = Path(__file__).resolve().parents[1] / "robot_eyes"
 SECRET = "mi clave del trastero es azul"
 # Nombres que contienen lo que dice la persona o lo que contesta el robot.
-PRIVATE_NAMES = {"text", "instruction", "result", "body", "txt"}
+PRIVATE_NAMES = {"text", "instruction", "result", "body", "txt", "rule"}
 VISIBLE_LEVELS = {"info", "warn", "warning", "error", "fatal"}
 
 

@@ -1159,9 +1159,13 @@ class VoiceCommandNode(Node if HAS_ROS else object):
                     self._publish(self._pub_behavior, rule['behavior'])
                 if 'say' in rule:
                     self._publish(self._pub_say, rule['say'])
-                self.get_logger().info(
-                    'Comando reconocido (reglas) -> %s' % {k: v for k, v in rule.items()
-                                                           if k != 'keys'})
+                # Privacidad: la frase de confirmacion solo en DEBUG.
+                resumen = {k: v for k, v in rule.items() if k not in ('keys', 'say')}
+                if 'say' in rule:
+                    resumen['respuesta'] = '%d caracteres' % len(rule['say'])
+                self.get_logger().info('Comando reconocido (reglas) -> %s' % resumen)
+                self.get_logger().debug('Comando reconocido (reglas): "%s"'
+                                        % rule.get('say', ''))
                 return
 
     # ------------------------------------------------------------- acciones
