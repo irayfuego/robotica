@@ -24,7 +24,9 @@ bt_navigator:
     robot_base_frame: base_footprint
     odom_topic: /odom
     transform_tolerance: 0.3
-    bt_loop_duration: 10
+    # 50 ms (por defecto 10): el árbol publica el progreso de la meta en cada ciclo y el
+    # explorador (Python) lo recibe entero; a 100 Hz le costaba CPU sin aportar nada.
+    bt_loop_duration: 50
     default_server_timeout: 20
     wait_for_service_timeout: 1000
     action_server_result_timeout: 900.0
@@ -57,7 +59,7 @@ controller_server:
     general_goal_checker:
       plugin: 'nav2_controller::SimpleGoalChecker'
       stateful: true
-      xy_goal_tolerance: 0.20
+      xy_goal_tolerance: 0.12      # el plan pide volver a < 20 cm del punto de salida
       yaw_goal_tolerance: 0.40
     FollowPath:
       plugin: 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'

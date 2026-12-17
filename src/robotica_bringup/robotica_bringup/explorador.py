@@ -6,6 +6,10 @@ Lee /map (SLAM), elige fronteras alcanzables (explorador_logica), manda metas a
 metas a Nav2 (la parada de seguridad sigue siendo la de Nav2 / twist_mux).
 
 Servicios (std_srvs/Trigger): /explorador/iniciar, /explorador/cancelar, /explorador/volver
+Pose: /pose de slam_toolbox (solo cambia al procesar un scan, cada ~0,15 m o ~9°). No hay un
+receptor de TF permanente: en la Pi, deserializar en Python los ~80 mensajes/s de /tf cuesta
+~25 % de un núcleo. La TF map->base_footprint solo se consulta un momento cuando falta la pose
+o al iniciar (para fijar bien la casa).
 Estado: /explorador/estado (std_msgs/String JSON, transient_local), 1 Hz y en cada cambio.
 """
 import json
@@ -14,7 +18,7 @@ import signal
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionClient
@@ -74,8 +78,11 @@ class Explorador(Node):
         self.create_subscription(OccupancyGrid, '/map', self._on_mapa, qos_latched)
         self.pub_estado = self.create_publisher(String, '/explorador/estado', qos_latched)
 
+        self.create_subscription(PoseWithCovarianceStamped, '/pose', self._on_pose_slam, 10)
         self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_listener = None          # se crea solo cuando hace falta (ver _pedir_tf)
+        self._tf_hasta = 0.0
+        self._iniciar_pendiente = False  # iniciar en cuanto llegue la pose por TF
 
         self.cliente = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         gestor = self.get_parameter('gestor_nav2').value
@@ -92,7 +99,8 @@ class Explorador(Node):
         self._pose = None
         self._tiene_mapa = False
         self._ultimo_estado_pub = None
-        self.create_timer(0.2, self._on_pose)     # 5 Hz
+        self.create_timer(0.2, self._on_pose_tf)  # 5 Hz, solo hace algo si se pidió TF
+        self._pedir_tf(30.0)                      # pose inicial
         self.create_timer(1.0, self._on_tick)     # 1 Hz
         self.get_logger().info('Explorador listo (estado inactivo). Servicios en /explorador/*')
         self._publicar_estado()
@@ -105,6 +113,7 @@ class Explorador(Node):
         d = self.maq.estado_dict()
         d['servidor_nav2'] = bool(self.cliente.server_is_ready())
         d['nav2_activo'] = self._nav2_activo
+        d['escuchando_tf'] = self.tf_listener is not None
         d['tiene_mapa'] = self._tiene_mapa
         d['tiene_pose'] = self._pose is not None
         msg = String()
@@ -126,15 +135,51 @@ class Explorador(Node):
         self._tiene_mapa = True
         self.maq.nuevo_mapa(rej)
 
-    def _on_pose(self):
+    def _nueva_pose(self, x, y, yaw):
+        self._pose = (x, y, yaw)
+        self._ejecutar(self.maq.pose(x, y, yaw, self._ahora()))
+
+    def _on_pose_slam(self, msg):
+        if msg.header.frame_id and msg.header.frame_id != self.frame_mapa:
+            return
+        p = msg.pose.pose
+        self._nueva_pose(p.position.x, p.position.y, yaw_de_cuaternion(p.orientation))
+
+    def _pedir_tf(self, segundos):
+        """Escucha /tf durante `segundos` (o hasta conseguir la pose) y luego lo deja."""
+        self._tf_hasta = max(self._tf_hasta, self._ahora() + segundos)
+        if self.tf_listener is None:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+
+    def _soltar_tf(self):
+        if self.tf_listener is not None:
+            try:
+                self.tf_listener.unregister()
+            except Exception as e:
+                self.get_logger().warn('Soltar TF: %s' % e)
+            self.tf_listener = None
+
+    def _on_pose_tf(self):
+        if self.tf_listener is None:
+            return
         try:
             tf = self.tf_buffer.lookup_transform(self.frame_mapa, self.frame_base, Time())
         except Exception:
+            if self._ahora() > self._tf_hasta:
+                self._soltar_tf()
+                if self._iniciar_pendiente:
+                    self._iniciar_pendiente = False
+                    self.get_logger().warn('No se pudo iniciar: sin TF %s -> %s'
+                                           % (self.frame_mapa, self.frame_base))
             return
         tr = tf.transform.translation
-        yaw = yaw_de_cuaternion(tf.transform.rotation)
-        self._pose = (tr.x, tr.y, yaw)
-        self._ejecutar(self.maq.pose(tr.x, tr.y, yaw, self._ahora()))
+        self._nueva_pose(tr.x, tr.y, yaw_de_cuaternion(tf.transform.rotation))
+        self._soltar_tf()
+        if self._iniciar_pendiente:
+            self._iniciar_pendiente = False
+            ok, msg = self._iniciar(self._ahora())
+            self.get_logger().info('Inicio diferido: %s' % msg)
 
     def _consultar_nav2_activo(self):
         """Pregunta (asíncrono) al gestor de Nav2 si sus nodos están activos."""
@@ -163,7 +208,8 @@ class Explorador(Node):
                 and self._nav2_activo and self.cliente.server_is_ready()):
             self._auto_hecho = True
             self.get_logger().info('Autoarranque: mapa, TF y Nav2 disponibles')
-            self._iniciar(t)
+            self._iniciar_pendiente = True       # arranca con la pose exacta de TF
+            self._pedir_tf(10.0)
         self._ejecutar(self.maq.tick(t))
         self._publicar_estado()
 
@@ -173,6 +219,7 @@ class Explorador(Node):
         if self.maq.estado in ACTIVOS:
             return False, 'Ya hay una exploración en curso (%s)' % self.maq.estado
         if self._pose is None:
+            self._pedir_tf(10.0)
             return False, 'Sin pose: no hay TF %s -> %s' % (self.frame_mapa, self.frame_base)
         if not self._tiene_mapa:
             return False, 'Sin mapa en /map'
@@ -190,7 +237,20 @@ class Explorador(Node):
         return True, 'Exploración iniciada'
 
     def _srv_iniciar(self, _req, res):
-        res.success, res.message = self._iniciar(self._ahora())
+        if self.maq.estado in ACTIVOS:
+            res.success, res.message = False, 'Ya hay una exploración en curso (%s)' % self.maq.estado
+            return res
+        if not self._tiene_mapa:
+            res.success, res.message = False, 'Sin mapa en /map'
+            return res
+        if not self._nav2_activo:
+            self._consultar_nav2_activo()
+            res.success, res.message = False, 'Nav2 aún no está activo (reintenta en unos segundos)'
+            return res
+        # La casa se fija con la pose exacta de TF (la de /pose puede ir ~0,15 m atrasada).
+        self._iniciar_pendiente = True
+        self._pedir_tf(10.0)
+        res.success, res.message = True, 'Iniciando: esperando la pose exacta (TF)'
         return res
 
     def _srv_cancelar(self, _req, res):

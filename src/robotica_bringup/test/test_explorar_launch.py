@@ -42,6 +42,18 @@ class OpaqueFunction(_Accion):
     pass
 
 
+class LifecycleNode(_Accion):
+    pass
+
+
+class EmitEvent(_Accion):
+    pass
+
+
+class RegisterEventHandler(_Accion):
+    pass
+
+
 class LaunchConfiguration:
     def __init__(self, nombre):
         self.nombre = nombre
@@ -54,6 +66,7 @@ VALORES = {
     'sim': 'true', 'mundo': '/tmp/mundo.yaml', 'semilla': '7', 'drive': '2wd',
     'composicion': 'true', 'slam_modo': 'async', 'slam_params': '/tmp/slam.yaml',
     'nav2_params': '/tmp/nav2.yaml', 'explorador': 'true', 'autoarranque': 'false',
+    'slam_tf_periodo': '0.05',
     'tiempo_max_s': '900.0',
 }
 
@@ -63,7 +76,9 @@ def cargar():
     for nombre in ('ament_index_python', 'ament_index_python.packages', 'launch',
                    'launch.actions', 'launch.conditions', 'launch.launch_description_sources',
                    'launch.substitutions', 'launch_ros', 'launch_ros.actions',
-                   'launch_ros.descriptions', 'launch_ros.parameter_descriptions'):
+                   'launch_ros.descriptions', 'launch_ros.parameter_descriptions',
+                   'launch.events', 'launch_ros.event_handlers', 'launch_ros.events',
+                   'launch_ros.events.lifecycle', 'lifecycle_msgs', 'lifecycle_msgs.msg'):
         modulos[nombre] = types.ModuleType(nombre)
     modulos['ament_index_python.packages'].get_package_share_directory = lambda p: '/share/' + p
     modulos['launch'].LaunchDescription = lambda acciones: acciones
@@ -71,6 +86,15 @@ def cargar():
     acciones.DeclareLaunchArgument = DeclareLaunchArgument
     acciones.IncludeLaunchDescription = IncludeLaunchDescription
     acciones.OpaqueFunction = OpaqueFunction
+    acciones.EmitEvent = EmitEvent
+    acciones.LogInfo = _Accion
+    acciones.RegisterEventHandler = RegisterEventHandler
+    modulos['launch.events'].matches_action = lambda a: ('coincide', a)
+    modulos['launch_ros.actions'].LifecycleNode = LifecycleNode
+    modulos['launch_ros.event_handlers'].OnStateTransition = _Accion
+    modulos['launch_ros.events.lifecycle'].ChangeState = _Accion
+    modulos['lifecycle_msgs.msg'].Transition = types.SimpleNamespace(
+        TRANSITION_CONFIGURE=1, TRANSITION_ACTIVATE=3)
     modulos['launch.conditions'].IfCondition = lambda x: ('if', x)
     modulos['launch.launch_description_sources'].PythonLaunchDescriptionSource = lambda r: r
     modulos['launch.substitutions'].LaunchConfiguration = LaunchConfiguration
@@ -149,8 +173,15 @@ class TestExplorarLaunch(unittest.TestCase):
         self.assertIn('collision_monitor', nombres)
 
     def test_slam_modo(self):
-        (inc,) = self.m._slam(ctx())
-        self.assertTrue(inc.args[0].endswith('online_async_launch.py'))
+        slam, configurar, activar = self.m._slam(ctx())
+        self.assertIsInstance(slam, LifecycleNode)
+        self.assertEqual(slam.kwargs['executable'], 'async_slam_toolbox_node')
+        self.assertEqual(slam.kwargs['parameters'][0], '/tmp/slam.yaml')
+        self.assertEqual(slam.kwargs['parameters'][1]['transform_publish_period'], 0.05)
+        self.assertIsInstance(configurar, EmitEvent)
+        self.assertIsInstance(activar, RegisterEventHandler)
+        sync = self.m._slam(ctx(slam_modo='sync'))[0]
+        self.assertEqual(sync.kwargs['executable'], 'sync_slam_toolbox_node')
         with self.assertRaises(RuntimeError):
             self.m._slam(ctx(slam_modo='otro'))
 

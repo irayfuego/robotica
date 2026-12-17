@@ -20,11 +20,15 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, EmitEvent, LogInfo, OpaqueFunction,
+                            RegisterEventHandler)
 from launch.conditions import IfCondition
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.events import matches_action
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.actions import ComposableNodeContainer, LifecycleNode, Node
+from launch_ros.event_handlers import OnStateTransition
+from launch_ros.events.lifecycle import ChangeState
+from lifecycle_msgs.msg import Transition
 from launch_ros.descriptions import ComposableNode
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -118,17 +122,29 @@ def _nav2(context, *args, **kwargs):
 
 
 def _slam(context, *args, **kwargs):
+    """slam_toolbox como en su online_*_launch.py (nodo de ciclo de vida que se configura y
+    activa solo), pero con la TF map->odom a 20 Hz en vez de 50: cada mensaje de /tf lo
+    deserializan todos los nodos que escuchan TF, y en la Pi eso cuesta CPU."""
     modo = LaunchConfiguration('slam_modo').perform(context)
     if modo not in ('async', 'sync'):
         raise RuntimeError("slam_modo debe ser 'async' o 'sync'")
-    slam_dir = get_package_share_directory('slam_toolbox')
-    return [IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(slam_dir, 'launch', 'online_%s_launch.py' % modo)),
-        launch_arguments={
-            'slam_params_file': LaunchConfiguration('slam_params').perform(context),
-            'use_sim_time': 'false',
-        }.items())]
+    periodo = float(LaunchConfiguration('slam_tf_periodo').perform(context))
+    slam = LifecycleNode(
+        package='slam_toolbox', executable='%s_slam_toolbox_node' % modo,
+        name='slam_toolbox', namespace='', output='screen',
+        parameters=[LaunchConfiguration('slam_params').perform(context),
+                    {'use_lifecycle_manager': False, 'use_sim_time': False,
+                     'transform_publish_period': periodo}])
+    configurar = EmitEvent(event=ChangeState(
+        lifecycle_node_matcher=matches_action(slam),
+        transition_id=Transition.TRANSITION_CONFIGURE))
+    activar = RegisterEventHandler(OnStateTransition(
+        target_lifecycle_node=slam, start_state='configuring', goal_state='inactive',
+        entities=[LogInfo(msg='[explorar] activando slam_toolbox'),
+                  EmitEvent(event=ChangeState(
+                      lifecycle_node_matcher=matches_action(slam),
+                      transition_id=Transition.TRANSITION_ACTIVATE))]))
+    return [slam, configurar, activar]
 
 
 def generate_launch_description():
@@ -150,6 +166,8 @@ def generate_launch_description():
         DeclareLaunchArgument('slam_modo', default_value='async', choices=['async', 'sync'],
                               description='slam_toolbox asíncrono (descarta scans si va justo) o síncrono'),
         DeclareLaunchArgument('slam_params', default_value=os.path.join(cfg, 'slam_toolbox.yaml')),
+        DeclareLaunchArgument('slam_tf_periodo', default_value='0.05',
+                              description='Periodo (s) de la TF map->odom del SLAM (mapeo usa 0,02)'),
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2_explorar.yaml')),
         DeclareLaunchArgument('explorador', default_value='true',
                               description='true: lanza el nodo explorador'),
