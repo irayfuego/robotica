@@ -52,6 +52,9 @@ class Explorador(Node):
         self.declare_parameter('autoarranque', False)
         self.declare_parameter('frame_mapa', 'map')
         self.declare_parameter('frame_base', 'base_footprint')
+        # Gestor de ciclo de vida de Nav2: hasta que diga que está activo, la acción
+        # navigate_to_pose existe pero rechaza las metas (pasa al arrancar).
+        self.declare_parameter('gestor_nav2', 'lifecycle_manager_navigation')
 
         self.frame_mapa = self.get_parameter('frame_mapa').value
         self.frame_base = self.get_parameter('frame_base').value
@@ -75,6 +78,10 @@ class Explorador(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.cliente = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        gestor = self.get_parameter('gestor_nav2').value
+        self.cli_activo = self.create_client(Trigger, '/%s/is_active' % gestor.strip('/'))
+        self._nav2_activo = False
+        self._consulta_activo = None
         self._gen = 0            # generación de meta: ignora callbacks de metas obsoletas
         self._goal = None        # {'gen', 'handle', 'cancelar'}
 
@@ -97,6 +104,7 @@ class Explorador(Node):
     def _publicar_estado(self):
         d = self.maq.estado_dict()
         d['servidor_nav2'] = bool(self.cliente.server_is_ready())
+        d['nav2_activo'] = self._nav2_activo
         d['tiene_mapa'] = self._tiene_mapa
         d['tiene_pose'] = self._pose is not None
         msg = String()
@@ -128,11 +136,31 @@ class Explorador(Node):
         self._pose = (tr.x, tr.y, yaw)
         self._ejecutar(self.maq.pose(tr.x, tr.y, yaw, self._ahora()))
 
+    def _consultar_nav2_activo(self):
+        """Pregunta (asíncrono) al gestor de Nav2 si sus nodos están activos."""
+        if self._consulta_activo is not None or not self.cli_activo.service_is_ready():
+            return
+        fut = self.cli_activo.call_async(Trigger.Request())
+        self._consulta_activo = fut
+
+        def hecho(f):
+            self._consulta_activo = None
+            try:
+                activo = bool(f.result().success)
+            except Exception:
+                activo = False
+            if activo != self._nav2_activo:
+                self.get_logger().info('Nav2 %s' % ('activo' if activo else 'inactivo'))
+            self._nav2_activo = activo
+        fut.add_done_callback(hecho)
+
     def _on_tick(self):
         t = self._ahora()
+        if not self._nav2_activo:
+            self._consultar_nav2_activo()
         if (self.autoarranque and not self._auto_hecho and self.maq.estado == INACTIVO
                 and self._tiene_mapa and self._pose is not None
-                and self.cliente.server_is_ready()):
+                and self._nav2_activo and self.cliente.server_is_ready()):
             self._auto_hecho = True
             self.get_logger().info('Autoarranque: mapa, TF y Nav2 disponibles')
             self._iniciar(t)
@@ -148,6 +176,9 @@ class Explorador(Node):
             return False, 'Sin pose: no hay TF %s -> %s' % (self.frame_mapa, self.frame_base)
         if not self._tiene_mapa:
             return False, 'Sin mapa en /map'
+        if not self._nav2_activo:
+            self._consultar_nav2_activo()
+            return False, 'Nav2 aún no está activo (reintenta en unos segundos)'
         if not self.cliente.server_is_ready():
             self.maq.iniciar(self._pose, t)
             self.maq.fallar('servidor navigate_to_pose no disponible', t)
@@ -227,6 +258,7 @@ class Explorador(Node):
             return
         if handle is None or not handle.accepted:
             self.get_logger().warn('Meta %d rechazada por Nav2' % gen)
+            self._nav2_activo = False         # se vuelve a preguntar en el próximo tick
             self._resultado(False, gen)
             return
         self._goal['handle'] = handle
