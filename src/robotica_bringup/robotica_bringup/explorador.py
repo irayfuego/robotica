@@ -383,6 +383,9 @@ def main(args=None):
     # Sin el manejador de señales de rclpy: así Ctrl-C/SIGTERM llegan como
     # KeyboardInterrupt y el contexto sigue vivo para cancelar la meta antes de salir.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    # Explícito también para SIGINT: un proceso lanzado en segundo plano por un shell no
+    # interactivo hereda SIGINT ignorado, y entonces Python no pone su manejador.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     nodo = Explorador()
     try:

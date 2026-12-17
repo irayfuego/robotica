@@ -9,6 +9,7 @@ SOLO para el dominio de ensayos: ROS_DOMAIN_ID=77 y discovery LOCALHOST.
 import json
 import math
 import os
+import signal
 import sys
 
 if (os.environ.get('ROS_DOMAIN_ID') != '77'
@@ -25,6 +26,7 @@ from nav_msgs.msg import Odometry  # noqa: E402
 from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.signals import SignalHandlerOptions  # noqa: E402
 from sensor_msgs.msg import LaserScan  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 from tf2_ros import TransformBroadcaster  # noqa: E402
@@ -107,7 +109,10 @@ class SimDiferencial(Node):
         self.choques = 0
         self.en_contacto = False
         self.distancia = 0.0
-        self.ordenes_viejas = 0
+        self.ordenes_viejas = 0          # sello 0 o con más de 0,5 s (la base real las rechaza)
+        self.ordenes_sello_cero = 0
+        self.ordenes_viejas_moviendo = 0  # viejas que además piden moverse
+        self.edad_max_s = 0.0
         self.t_fis = time.monotonic()
         self.instantanea = None      # (stamp, x, y, th) verdad en el ultimo TF publicado
 
@@ -136,8 +141,14 @@ class SimDiferencial(Node):
     def on_cmd(self, msg):
         ahora = self.get_clock().now().nanoseconds * 1e-9
         sello = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if sello == 0.0:
+            self.ordenes_sello_cero += 1
+        else:
+            self.edad_max_s = max(self.edad_max_s, ahora - sello)
         if sello == 0.0 or ahora - sello > 0.5:
             self.ordenes_viejas += 1
+            if abs(msg.twist.linear.x) > 1e-6 or abs(msg.twist.angular.z) > 1e-6:
+                self.ordenes_viejas_moviendo += 1
         self.base.orden(msg.twist.linear.x, msg.twist.angular.z, time.monotonic())
 
     # -- fisica (50 Hz) -----------------------------------------------------
@@ -244,12 +255,20 @@ class SimDiferencial(Node):
                'choques': self.choques,
                'distancia_m': round(self.distancia, 3),
                'ordenes_viejas': self.ordenes_viejas,
+               'ordenes_sello_cero': self.ordenes_sello_cero,
+               'ordenes_viejas_moviendo': self.ordenes_viejas_moviendo,
+               'edad_max_s': round(self.edad_max_s, 3),
                'v': round(self.v_real, 4), 'w': round(self.w_real, 4)}
         self.pub_estado.publish(String(data=json.dumps(est)))
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Sin el manejador de rclpy: con él, el contexto se invalida en cuanto llega la señal y
+    # un temporizador ya despachado falla al publicar («publisher's context is invalid»).
+    # SIGINT explícito: en segundo plano desde un shell no interactivo llega ignorado.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     nodo = None
     codigo = 0
     try:
