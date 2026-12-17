@@ -1,0 +1,68 @@
+# Piso INVENTADO de unos 11 x 8 m (no es ningun plano real). Origen en la esquina
+# suroeste. Un pasillo/recibidor central (y 3.4..4.6) reparte a:
+#   norte: salon (x 0..6.2) y cocina (x 6.2..11), comunicados por un paso de 0,8 m
+#   sur:   dormitorio 1 (x 0..3.8), bano (x 3.8..5.8), dormitorio 2 (x 5.8..9.0)
+#          y un entrante sin salida (x 9.5..10.5, y 1.6..3.4)
+# Paredes = segmentos sin grosor; muebles = rectangulos cerrados.
+tipo: segmentos
+
+segmentos:
+  # --- Perimetro exterior ---
+  - [0.0, 0.0, 11.0, 0.0]
+  - [11.0, 0.0, 11.0, 8.0]
+  - [11.0, 8.0, 0.0, 8.0]
+  - [0.0, 8.0, 0.0, 0.0]
+
+  # --- Pared norte del pasillo (y=4.6): puerta salon x 2.4..3.2 (0,80 m),
+  #     puerta cocina x 8.0..8.8 (0,80 m) ---
+  - [0.0, 4.6, 2.4, 4.6]
+  - [3.2, 4.6, 8.0, 4.6]
+  - [8.8, 4.6, 11.0, 4.6]
+
+  # --- Tabique salon/cocina (x=6.2) con paso de 0,80 m (y 5.5..6.3) ---
+  - [6.2, 4.6, 6.2, 5.5]
+  - [6.2, 6.3, 6.2, 8.0]
+
+  # --- Pared sur del pasillo (y=3.4): puertas dormitorio 1 x 1.4..2.2 (0,80 m),
+  #     bano x 4.4..5.15 (0,75 m), dormitorio 2 x 6.9..7.7 (0,80 m),
+  #     entrante sin salida x 9.5..10.5 (1,0 m, sin puerta) ---
+  - [0.0, 3.4, 1.4, 3.4]
+  - [2.2, 3.4, 4.4, 3.4]
+  - [5.15, 3.4, 6.9, 3.4]
+  - [7.7, 3.4, 9.5, 3.4]
+  - [10.5, 3.4, 11.0, 3.4]
+
+  # --- Tabiques de la zona sur ---
+  - [3.8, 0.0, 3.8, 3.4]    # dormitorio 1 | bano
+  - [5.8, 0.0, 5.8, 3.4]    # bano | dormitorio 2
+  - [9.0, 0.0, 9.0, 3.4]    # dormitorio 2 | zona muerta
+
+  # --- Entrante sin salida (callejon de 1,0 x 1,8 m abierto solo al pasillo) ---
+  - [9.5, 1.6, 9.5, 3.4]
+  - [10.5, 1.6, 10.5, 3.4]
+  - [9.5, 1.6, 10.5, 1.6]
+
+rectangulos:
+  # --- Salon ---
+  - [0.3, 6.2, 2.6, 7.1]     # sofa
+  - [3.0, 6.5, 4.0, 7.2]     # mueble TV; hueco ESTRECHO de 0,40 m entre sofa (x=2.6) y mueble (x=3.0)
+  - [4.0, 5.2, 5.2, 5.9]     # mesa de comedor
+  # --- Cocina ---
+  - [6.4, 7.3, 10.9, 8.0]    # encimera a lo largo de la pared norte
+  - [7.8, 5.9, 9.8, 6.6]     # isla
+  - [10.3, 4.7, 10.9, 5.3]   # nevera
+  # --- Dormitorio 1 ---
+  - [0.1, 0.6, 2.1, 2.0]     # cama
+  - [3.1, 0.1, 3.7, 1.9]     # armario
+  # --- Bano ---
+  - [3.85, 0.1, 5.75, 0.8]   # banera
+  - [3.85, 1.9, 4.25, 2.5]   # inodoro
+  - [5.3, 1.8, 5.75, 2.4]    # lavabo
+  # --- Dormitorio 2 ---
+  - [5.95, 0.1, 7.95, 1.6]   # cama
+  - [8.5, 0.1, 8.95, 2.4]    # armario
+  # --- Recibidor ---
+  - [10.3, 4.3, 10.95, 4.6]  # zapatero
+
+# x, y (m), yaw (grados): en el pasillo, mirando al este
+inicio: [5.5, 4.0, 0.0]

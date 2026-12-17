@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+explorar.launch.py - MODO EXPLORAR (fase D1 del plan de exploración)
+
+SLAM (slam_toolbox) + Nav2 ligero (config/nav2_explorar.yaml) + explorador por fronteras,
+a la vez. El SLAM es la única fuente de /map y de la TF map->odom (sin AMCL ni map_server).
+
+De momento SOLO EN SIMULACIÓN: el simulador diferencial (sim_diferencial) sustituye a la
+base, al LIDAR y al EKF, y todo corre en el dominio aislado 77. El modo real (sim:=false)
+queda bloqueado hasta las pruebas supervisadas con Víctor (fases C3 y D4).
+
+Uso (en el dominio 77):
+  ros2 launch robotica_bringup explorar.launch.py
+  ros2 launch robotica_bringup explorar.launch.py mundo:=/ruta/mundo.yaml autoarranque:=true
+Luego:
+  ros2 service call /explorador/iniciar std_srvs/srv/Trigger
+  ros2 topic echo /explorador/estado
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
+from launch_ros.parameter_descriptions import ParameterValue
+
+from rrc_lite_ros2.drive_profile import base_link_x
+
+# Nodos de Nav2 que se lanzan (paquete, ejecutable, plugin de componente).
+NAV2_NODOS = [
+    ('nav2_controller', 'controller_server', 'nav2_controller::ControllerServer'),
+    ('nav2_planner', 'planner_server', 'nav2_planner::PlannerServer'),
+    ('nav2_behaviors', 'behavior_server', 'behavior_server::BehaviorServer'),
+    ('nav2_bt_navigator', 'bt_navigator', 'nav2_bt_navigator::BtNavigator'),
+    ('nav2_velocity_smoother', 'velocity_smoother',
+     'nav2_velocity_smoother::VelocitySmoother'),
+    ('nav2_collision_monitor', 'collision_monitor',
+     'nav2_collision_monitor::CollisionMonitor'),
+]
+
+# Remapeos de la cadena de velocidades (ver la cabecera de nav2_explorar.yaml).
+NAV2_REMAPEOS = {
+    'controller_server': [('cmd_vel', 'cmd_vel_nav')],
+    'behavior_server': [('cmd_vel', 'cmd_vel_nav')],
+    'velocity_smoother': [('cmd_vel', 'cmd_vel_nav')],
+}
+
+
+def _comprobar_entorno(context, *args, **kwargs):
+    if LaunchConfiguration('sim').perform(context).lower() not in ('true', '1'):
+        raise RuntimeError(
+            'explorar.launch.py: el modo real (sim:=false) aún no está habilitado; '
+            'se hará en las pruebas supervisadas con Víctor (fases C3 y D4).')
+    if (os.environ.get('ROS_DOMAIN_ID') != '77'
+            or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST'):
+        raise RuntimeError('explorar.launch.py en simulación requiere ROS_DOMAIN_ID=77 y '
+                           'ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST')
+    return []
+
+
+def _simulacion_y_tf(context, *args, **kwargs):
+    """Simulador y TF estáticas con la misma geometría que el robot real."""
+    x = base_link_x(LaunchConfiguration('drive').perform(context))
+    sim = Node(
+        package='robotica_bringup', executable='sim_diferencial', name='sim_diferencial',
+        output='screen',
+        parameters=[{
+            'mundo': LaunchConfiguration('mundo').perform(context),
+            'laser_x': float(x),
+            'laser_yaw': 1.5708,
+            'semilla': int(LaunchConfiguration('semilla').perform(context)),
+        }])
+    base_tf = Node(
+        package='tf2_ros', executable='static_transform_publisher',
+        name='base_footprint_to_base_link',
+        arguments=['--x', '%g' % x, '--frame-id', 'base_footprint',
+                   '--child-frame-id', 'base_link'])
+    laser_tf = Node(
+        package='tf2_ros', executable='static_transform_publisher',
+        name='base_link_to_laser_link',
+        arguments=['--z', '0.18', '--yaw', '1.5708', '--frame-id', 'base_link',
+                   '--child-frame-id', 'laser_link'])
+    return [sim, base_tf, laser_tf]
+
+
+def _nav2(context, *args, **kwargs):
+    params = LaunchConfiguration('nav2_params').perform(context)
+    nombres = [n for _, n, _ in NAV2_NODOS]
+    gestor = {'autostart': True, 'bond_timeout': 4.0, 'node_names': nombres}
+    if LaunchConfiguration('composicion').perform(context).lower() in ('true', '1'):
+        # Un solo proceso para todo Nav2: ahorra mucha RAM en la Pi de 2 GB.
+        componentes = [
+            ComposableNode(package=pkg, plugin=plugin, name=name, parameters=[params],
+                           remappings=NAV2_REMAPEOS.get(name, []))
+            for pkg, name, plugin in NAV2_NODOS]
+        componentes.append(ComposableNode(
+            package='nav2_lifecycle_manager', plugin='nav2_lifecycle_manager::LifecycleManager',
+            name='lifecycle_manager_navigation', parameters=[gestor]))
+        return [ComposableNodeContainer(
+            name='nav2_container', namespace='', package='rclcpp_components',
+            executable='component_container_isolated', output='screen',
+            composable_node_descriptions=componentes)]
+    nodos = [Node(package=pkg, executable=name, name=name, output='screen',
+                  parameters=[params], remappings=NAV2_REMAPEOS.get(name, []))
+             for pkg, name, _ in NAV2_NODOS]
+    nodos.append(Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
+                      name='lifecycle_manager_navigation', output='screen',
+                      parameters=[gestor]))
+    return nodos
+
+
+def _slam(context, *args, **kwargs):
+    modo = LaunchConfiguration('slam_modo').perform(context)
+    if modo not in ('async', 'sync'):
+        raise RuntimeError("slam_modo debe ser 'async' o 'sync'")
+    slam_dir = get_package_share_directory('slam_toolbox')
+    return [IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(slam_dir, 'launch', 'online_%s_launch.py' % modo)),
+        launch_arguments={
+            'slam_params_file': LaunchConfiguration('slam_params').perform(context),
+            'use_sim_time': 'false',
+        }.items())]
+
+
+def generate_launch_description():
+    bringup_dir = get_package_share_directory('robotica_bringup')
+    cfg = os.path.join(bringup_dir, 'config')
+
+    args = [
+        DeclareLaunchArgument('sim', default_value='true',
+                              description='true: simulación en el dominio 77 (único modo por ahora)'),
+        DeclareLaunchArgument('mundo',
+                              default_value=os.path.join(cfg, 'mundos', 'piso_inventado.yaml'),
+                              description='Mundo del simulador (YAML de segmentos o de mapa)'),
+        DeclareLaunchArgument('semilla', default_value='7',
+                              description='Semilla del ruido del simulador'),
+        DeclareLaunchArgument('drive', default_value='2wd', choices=['4wd', '2wd'],
+                              description='Geometría de la base (posición del LIDAR)'),
+        DeclareLaunchArgument('composicion', default_value='true',
+                              description='true: Nav2 en un solo proceso (menos RAM)'),
+        DeclareLaunchArgument('slam_modo', default_value='async', choices=['async', 'sync'],
+                              description='slam_toolbox asíncrono (descarta scans si va justo) o síncrono'),
+        DeclareLaunchArgument('slam_params', default_value=os.path.join(cfg, 'slam_toolbox.yaml')),
+        DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2_explorar.yaml')),
+        DeclareLaunchArgument('explorador', default_value='true',
+                              description='true: lanza el nodo explorador'),
+        DeclareLaunchArgument('autoarranque', default_value='false',
+                              description='true: el explorador empieza solo al estar listo'),
+        DeclareLaunchArgument('tiempo_max_s', default_value='900.0',
+                              description='Tiempo máximo de exploración antes de volver'),
+    ]
+
+    twist_mux = Node(
+        package='twist_mux', executable='twist_mux', name='twist_mux', output='screen',
+        parameters=[os.path.join(cfg, 'twist_mux.yaml')],
+        remappings=[('cmd_vel_out', '/cmd_vel')])
+
+    explorador = Node(
+        package='robotica_bringup', executable='explorador', name='explorador',
+        output='screen', condition=IfCondition(LaunchConfiguration('explorador')),
+        parameters=[{
+            'autoarranque': ParameterValue(LaunchConfiguration('autoarranque'), value_type=bool),
+            'tiempo_max_s': ParameterValue(LaunchConfiguration('tiempo_max_s'), value_type=float),
+        }])
+
+    return LaunchDescription(args + [
+        OpaqueFunction(function=_comprobar_entorno),
+        OpaqueFunction(function=_simulacion_y_tf),
+        OpaqueFunction(function=_slam),
+        OpaqueFunction(function=_nav2),
+        twist_mux,
+        explorador,
+    ])

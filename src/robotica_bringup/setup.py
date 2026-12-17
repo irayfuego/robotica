@@ -16,6 +16,8 @@ setup(
             glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'),
             glob('config/*.yaml')),
+        (os.path.join('share', package_name, 'config', 'mundos'),
+            glob('config/mundos/*.yaml')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -28,6 +30,8 @@ setup(
             'lidar_deskew = robotica_bringup.lidar_deskew:main',
             'lidar_reposo = robotica_bringup.lidar_reposo:main',
             'lidar_vigilante = robotica_bringup.lidar_vigilante:main',
+            'sim_diferencial = robotica_bringup.sim_diferencial:main',
+            'explorador = robotica_bringup.explorador:main',
         ],
     },
 )
