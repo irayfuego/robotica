@@ -66,7 +66,7 @@ VALORES = {
     'sim': 'true', 'mundo': '/tmp/mundo.yaml', 'semilla': '7', 'drive': '2wd',
     'composicion': 'true', 'slam_modo': 'async', 'slam_params': '/tmp/slam.yaml',
     'nav2_params': '/tmp/nav2.yaml', 'explorador': 'true', 'autoarranque': 'false',
-    'slam_tf_periodo': '0.05',
+    'slam_tf_periodo': '0.05', 'slam_grafo': '', 'slam_pose_grafo': '0,0,0',
     'tiempo_max_s': '900.0',
 }
 
@@ -181,6 +181,12 @@ class TestExplorarLaunch(unittest.TestCase):
         self.assertEqual(slam.kwargs['parameters'][1]['transform_timeout'], 0.5)
         self.assertIsInstance(configurar, EmitEvent)
         self.assertIsInstance(activar, RegisterEventHandler)
+        self.assertNotIn('map_file_name', slam.kwargs['parameters'][1])
+        ret = self.m._slam(ctx(slam_grafo='/tmp/grafos/piso', slam_pose_grafo='1.5,-2,0.3'))[0]
+        self.assertEqual(ret.kwargs['parameters'][1]['map_file_name'], '/tmp/grafos/piso')
+        self.assertEqual(ret.kwargs['parameters'][1]['map_start_pose'], [1.5, -2.0, 0.3])
+        with self.assertRaises(RuntimeError):
+            self.m._slam(ctx(slam_grafo='/tmp/g', slam_pose_grafo='1,2'))
         sync = self.m._slam(ctx(slam_modo='sync'))[0]
         self.assertEqual(sync.kwargs['executable'], 'sync_slam_toolbox_node')
         with self.assertRaises(RuntimeError):

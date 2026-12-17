@@ -129,15 +129,27 @@ def _slam(context, *args, **kwargs):
     if modo not in ('async', 'sync'):
         raise RuntimeError("slam_modo debe ser 'async' o 'sync'")
     periodo = float(LaunchConfiguration('slam_tf_periodo').perform(context))
+    extra = {'use_lifecycle_manager': False, 'use_sim_time': False,
+             'transform_publish_period': periodo,
+             # Sello de map->odom = último scan + esto. Con el grafo grande el SLAM
+             # tarda en procesar y la TF se quedaba vieja: Nav2 abortaba las metas.
+             'transform_timeout': 0.5}
+    grafo = LaunchConfiguration('slam_grafo').perform(context).strip()
+    if grafo:
+        # Retomar un grafo guardado (ruta sin extensión) con el robot en esa pose del mapa.
+        try:
+            pose = [float(v) for v in
+                    LaunchConfiguration('slam_pose_grafo').perform(context).split(',')]
+        except ValueError:
+            pose = []
+        if len(pose) != 3:
+            raise RuntimeError("slam_pose_grafo debe ser 'x,y,yaw' (m, m, rad)")
+        extra['map_file_name'] = grafo
+        extra['map_start_pose'] = pose
     slam = LifecycleNode(
         package='slam_toolbox', executable='%s_slam_toolbox_node' % modo,
         name='slam_toolbox', namespace='', output='screen',
-        parameters=[LaunchConfiguration('slam_params').perform(context),
-                    {'use_lifecycle_manager': False, 'use_sim_time': False,
-                     'transform_publish_period': periodo,
-                     # Sello de map->odom = último scan + esto. Con el grafo grande el SLAM
-                     # tarda en procesar y la TF se quedaba vieja: Nav2 abortaba las metas.
-                     'transform_timeout': 0.5}])
+        parameters=[LaunchConfiguration('slam_params').perform(context), extra])
     configurar = EmitEvent(event=ChangeState(
         lifecycle_node_matcher=matches_action(slam),
         transition_id=Transition.TRANSITION_CONFIGURE))
@@ -169,6 +181,10 @@ def generate_launch_description():
         DeclareLaunchArgument('slam_modo', default_value='async', choices=['async', 'sync'],
                               description='slam_toolbox asíncrono (descarta scans si va justo) o síncrono'),
         DeclareLaunchArgument('slam_params', default_value=os.path.join(cfg, 'slam_toolbox.yaml')),
+        DeclareLaunchArgument('slam_grafo', default_value='',
+                              description='Grafo de slam_toolbox a retomar (ruta sin extensión)'),
+        DeclareLaunchArgument('slam_pose_grafo', default_value='0,0,0',
+                              description="Pose del robot en el mapa retomado: 'x,y,yaw'"),
         DeclareLaunchArgument('slam_tf_periodo', default_value='0.05',
                               description='Periodo (s) de la TF map->odom del SLAM (mapeo usa 0,02)'),
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2_explorar.yaml')),
