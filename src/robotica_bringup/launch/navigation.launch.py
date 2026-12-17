@@ -19,10 +19,29 @@ funciona (teleop -> twist_mux, prioridad mayor que Nav2).
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+from rrc_lite_ros2.drive_profile import base_link_x
+
+
+def _base_footprint_tf(context, *args, **kwargs):
+    """base_footprint -> base_link; en 2WD base_link queda delante del eje trasero."""
+    x = base_link_x(LaunchConfiguration('drive').perform(context))
+    return [Node(
+        package='tf2_ros', executable='static_transform_publisher',
+        name='base_footprint_to_base_link',
+        arguments=[('%g' % x), '0', '0', '0', '0', '0', 'base_footprint', 'base_link'])]
+
+
+def _aviso_huella_2wd(context, *args, **kwargs):
+    if LaunchConfiguration('drive').perform(context) == '2wd':
+        return [LogInfo(msg='AVISO: en 2WD la huella de Nav2 (robot_radius 0,20 m) '
+                            'aun no esta medida para esta base.')]
+    return []
 
 
 def generate_launch_description():
@@ -42,9 +61,13 @@ def generate_launch_description():
     map_path = LaunchConfiguration('map')
 
     # 1. Base motriz (recibe /cmd_vel, publica /odom_raw, /imu/data_raw)
+    drive_arg = DeclareLaunchArgument(
+        'drive', default_value='4wd', choices=['4wd', '2wd'],
+        description='Traccion: 4wd (skid-steer) o 2wd (2 ruedas traseras + rueda loca)')
     rrc_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')))
+            os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')),
+        launch_arguments={'drive': LaunchConfiguration('drive')}.items())
 
     # 2. LIDAR
     lidar_launch = IncludeLaunchDescription(
@@ -63,10 +86,7 @@ def generate_launch_description():
         package='tf2_ros', executable='static_transform_publisher',
         name='base_link_to_laser_link',
         arguments=['0', '0', '0.18', '1.5708', '0', '0', 'base_link', 'laser_link'])
-    base_footprint_tf = Node(
-        package='tf2_ros', executable='static_transform_publisher',
-        name='base_footprint_to_base_link',
-        arguments=['0', '0', '0', '0', '0', '0', 'base_footprint', 'base_link'])
+    base_footprint_tf = OpaqueFunction(function=_base_footprint_tf)
     base_imu_tf = Node(
         package='tf2_ros', executable='static_transform_publisher',
         name='base_link_to_imu_link',
@@ -113,7 +133,8 @@ def generate_launch_description():
     # yaml_filename vacio). Los nodos esperan sus dependencias (TF, etc.) por si
     # mismos, asi que no hace falta escalonar el arranque.
     return LaunchDescription([
-        map_arg,
+        map_arg, drive_arg,
+        OpaqueFunction(function=_aviso_huella_2wd),
         rrc_launch, lidar_launch,
         base_laser_tf, base_footprint_tf, base_imu_tf,
         ekf_node,

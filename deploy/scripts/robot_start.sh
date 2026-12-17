@@ -33,6 +33,15 @@ echo "========================================"
 # Quitar use_camera:=false si la HuskyLens está conectada
 MODE=$(cat /home/mimavi/robot_mode 2>/dev/null || echo mapping)
 echo "$(date): modo seleccionado: $MODE"
+# Traccion: 4wd (por defecto) o 2wd (2 ruedas traseras + rueda loca)
+DRIVE=$(tr -d '[:space:]' 2>/dev/null < /home/mimavi/robot_drive || true)
+DRIVE=${DRIVE:-4wd}
+case "$DRIVE" in
+  4wd|2wd) ;;
+  *) echo "$(date): ERROR: traccion no valida en /home/mimavi/robot_drive: '$DRIVE' (use 4wd o 2wd)"
+     exit 1 ;;
+esac
+echo "$(date): traccion: $DRIVE"
 # En MAPEO: ojos y voz PARADOS (foco absoluto de CPU en SLAM).
 # En navegacion/completo: ojos activos.
 if [ "$MODE" = "mapping" ] || [ "$MODE" = "navigation" ]; then
@@ -47,8 +56,8 @@ case "$MODE" in
               NAVP=/home/mimavi/robotica_ws/src/robotica_bringup/config/nav2_params.yaml
               sed -i "s|^\(\s*yaml_filename:\).*|\1 $MAP|" "$NAVP"
               echo "$(date): mapa para navegacion: $MAP"
-              exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" ;;
-  full)       exec ros2 launch robotica_bringup robot.launch.py use_camera:=false ;;
-  *)          exec ros2 launch robotica_bringup mapping.launch.py ;;
+              exec ros2 launch robotica_bringup navigation.launch.py map:="$MAP" drive:="$DRIVE" ;;
+  full)       exec ros2 launch robotica_bringup robot.launch.py use_camera:=false drive:="$DRIVE" ;;
+  *)          exec ros2 launch robotica_bringup mapping.launch.py drive:="$DRIVE" ;;
 esac
 

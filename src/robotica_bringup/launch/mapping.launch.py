@@ -19,11 +19,22 @@ mantenerlo ligero; si el mapa sale distorsionado en los giros, anadir EKF/IMU.
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+from rrc_lite_ros2.drive_profile import base_link_x
+
+
+def _base_footprint_tf(context, *args, **kwargs):
+    """base_footprint -> base_link; en 2WD base_link queda delante del eje trasero."""
+    x = base_link_x(LaunchConfiguration('drive').perform(context))
+    return [Node(
+        package='tf2_ros', executable='static_transform_publisher',
+        name='base_footprint_to_base_link',
+        arguments=[('%g' % x), '0', '0', '0', '0', '0', 'base_footprint', 'base_link'])]
 
 
 def generate_launch_description():
@@ -38,9 +49,13 @@ def generate_launch_description():
     ekf_yaml  = os.path.join(cfg, 'ekf.yaml')
 
     # 1. Motores: recibe /cmd_vel (TwistStamped), publica odom->base_footprint
+    drive_arg = DeclareLaunchArgument(
+        'drive', default_value='4wd', choices=['4wd', '2wd'],
+        description='Traccion: 4wd (skid-steer) o 2wd (2 ruedas traseras + rueda loca)')
     rrc_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')))
+            os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')),
+        launch_arguments={'drive': LaunchConfiguration('drive')}.items())
 
     # 2. LIDAR (publica /scan)
     #    lidar_deskew:=true -> el driver sella cada vuelta en su inicio y
@@ -85,10 +100,7 @@ def generate_launch_description():
         package='tf2_ros', executable='static_transform_publisher',
         name='base_link_to_laser_link',
         arguments=['0', '0', '0.18', '1.5708', '0', '0', 'base_link', 'laser_link'])
-    base_footprint_tf = Node(
-        package='tf2_ros', executable='static_transform_publisher',
-        name='base_footprint_to_base_link',
-        arguments=['0', '0', '0', '0', '0', '0', 'base_footprint', 'base_link'])
+    base_footprint_tf = OpaqueFunction(function=_base_footprint_tf)
     # IMU en base_link (Z vertical, identidad sirve para el yaw del giroscopio)
     base_imu_tf = Node(
         package='tf2_ros', executable='static_transform_publisher',
@@ -118,7 +130,7 @@ def generate_launch_description():
                      'num_threads': 2, 'send_buffer_limit': 10000000}])
 
     return LaunchDescription([
-        deskew_arg,
+        deskew_arg, drive_arg,
         rrc_launch, lidar_launch, deskew_node,
         joy_node, teleop_node,
         base_laser_tf, base_footprint_tf, base_imu_tf,

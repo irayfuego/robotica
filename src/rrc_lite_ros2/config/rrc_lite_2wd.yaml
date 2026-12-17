@@ -1,0 +1,22 @@
+# =============================================================================
+# rrc_lite_2wd.yaml
+# Superposición para la tracción 2WD (dos ruedas traseras motrices + rueda loca
+# delante). Se carga DESPUÉS de rrc_lite_params.yaml (launch: drive:=2wd).
+#
+# Los canales y signos son la HIPÓTESIS deducida del cableado 4WD validado
+# (trasera-izq=M2 con -1, trasera-der=M1 con +1, marco de los ojos): hay que
+# CONFIRMARLA con las ruedas en el aire antes de apoyar el robot.
+# El resto (rps_calib, IMU, límites, protección de motores) se hereda del
+# fichero base.
+# =============================================================================
+
+rrc_lite_node:
+  ros__parameters:
+    drive_mode: '2wd'
+    # Los canales/signos ya están en el marco de los ojos: no invertir.
+    body_reversed: false
+    track_width: 0.130   # vía trasera medida (~130 mm)
+    left_motor_id: 2
+    left_motor_sign: -1
+    right_motor_id: 1
+    right_motor_sign: 1

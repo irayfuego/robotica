@@ -21,6 +21,12 @@ Parámetros:
     wheel_radius   (float)   0.033   # MEDIR en el robot real
     rps_calib      (float)   4.5     # el firmware da ~22% -> compensar x4.5
     body_reversed  (bool)    True    # robot montado girado 180 (trasera=frente)
+    mecanum_wheels (bool)    False   # ruedas mecanum (False = goma fija)
+    drive_mode     (string)  4wd     # traccion: '4wd' (skid-steer) o '2wd' (diferencial)
+    left_motor_id  (int)     2       # solo 2wd: canal de la rueda izquierda (1..4)
+    left_motor_sign (int)    -1      # solo 2wd: signo de la rueda izquierda (-1 o 1)
+    right_motor_id (int)     1       # solo 2wd: canal de la rueda derecha (1..4)
+    right_motor_sign (int)   1       # solo 2wd: signo de la rueda derecha (-1 o 1)
     max_linear_vel (float)   0.25    m/s  (limitado para no saturar el motor)
     max_angular_vel(float)   1.5     rad/s
     gimbal_pan_id  (int)     1       servo PWM id para pan
@@ -47,6 +53,8 @@ from std_msgs.msg import Float32
 
 from tf2_ros import TransformBroadcaster
 
+from rrc_lite_ros2.differential_kinematics import DifferentialKinematics
+from rrc_lite_ros2.drive_profile import check_2wd_frame, check_drive
 from rrc_lite_ros2.gyro_bias import GyroBias
 from rrc_lite_ros2.hiwonder_board import HiwonderBoard
 from rrc_lite_ros2.mecanum_kinematics import MecanumKinematics
@@ -86,6 +94,11 @@ class RrcLiteNode(Node):
         self.declare_parameter('rps_calib',       4.5)
         self.declare_parameter('body_reversed',   True)
         self.declare_parameter('mecanum_wheels',  False)
+        self.declare_parameter('drive_mode',      '4wd')
+        self.declare_parameter('left_motor_id',   2)
+        self.declare_parameter('left_motor_sign', -1)
+        self.declare_parameter('right_motor_id',  1)
+        self.declare_parameter('right_motor_sign', 1)
         self.declare_parameter('gyro_scale',      1.000)
         # Sesgo del giroscopio (se estima en reposo y se resta; ver gyro_bias.py)
         self.declare_parameter('gyro_bias_auto',        True)
@@ -127,6 +140,32 @@ class RrcLiteNode(Node):
                   rps_calib, self._max_v, self._max_w)
         if not all(math.isfinite(value) and value > 0 for value in limits):
             raise ValueError('Los límites y dimensiones motrices deben ser positivos y finitos')
+        # La cinemática se construye y valida ANTES de abrir la placa: una
+        # configuración mala nunca debe abrir el puerto.
+        mecanum = self.get_parameter('mecanum_wheels').value
+        drive_mode = self.get_parameter('drive_mode').value
+        if drive_mode == '2wd':
+            check_drive(drive_mode)
+            check_2wd_frame(body_rev, mecanum)
+            left = (self.get_parameter('left_motor_id').value,
+                    self.get_parameter('left_motor_sign').value)
+            right = (self.get_parameter('right_motor_id').value,
+                     self.get_parameter('right_motor_sign').value)
+            self._kinematics = DifferentialKinematics(track_width, wheel_rad, rps_calib,
+                                                      left, right)
+            kinematics_log = (
+                f'Cinematica 2WD: izq=M{left[0]}({left[1]:+d}) der=M{right[0]}({right[1]:+d}) '
+                f'via={track_width:.3f} rps_calib={rps_calib}  '
+                f'max_v={self._max_v}  max_w={self._max_w}')
+        else:
+            check_drive(drive_mode)
+            self._kinematics = MecanumKinematics(wheelbase, track_width, wheel_rad,
+                                                 rps_calib=rps_calib,
+                                                 body_reversed=body_rev,
+                                                 mecanum=mecanum)
+            kinematics_log = (
+                f'Cinematica: rps_calib={rps_calib}  body_reversed={body_rev}  mecanum={mecanum}  '
+                f'max_v={self._max_v}  max_w={self._max_w}  traccion=4wd')
         self._pan_id    = self.get_parameter('gimbal_pan_id').value
         self._tilt_id   = self.get_parameter('gimbal_tilt_id').value
         self._pan_c     = self.get_parameter('pan_center').value
@@ -158,14 +197,7 @@ class RrcLiteNode(Node):
             still_s=self.get_parameter('gyro_bias_still_s').value,
             max_dev_dps=self.get_parameter('gyro_bias_max_dev_dps').value,
             tau_s=self.get_parameter('gyro_bias_tau_s').value)
-        mecanum = self.get_parameter('mecanum_wheels').value
-        self._kinematics = MecanumKinematics(wheelbase, track_width, wheel_rad,
-                                             rps_calib=rps_calib,
-                                             body_reversed=body_rev,
-                                             mecanum=mecanum)
-        self.get_logger().info(
-            f'Cinematica: rps_calib={rps_calib}  body_reversed={body_rev}  mecanum={mecanum}  '
-            f'max_v={self._max_v}  max_w={self._max_w}')
+        self.get_logger().info(kinematics_log)
 
         # ── Estado odometría ──────────────────────────────────────────────────
         self._x   = 0.0

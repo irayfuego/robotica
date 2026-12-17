@@ -12,12 +12,23 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
-    DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+    DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction
 )
 from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+from rrc_lite_ros2.drive_profile import base_link_x
+
+
+def _base_footprint_tf(context, *args, **kwargs):
+    """base_footprint -> base_link; en 2WD base_link queda delante del eje trasero."""
+    x = base_link_x(LaunchConfiguration('drive').perform(context))
+    return [Node(
+        package='tf2_ros', executable='static_transform_publisher',
+        name='base_footprint_to_base_link',
+        arguments=[('%g' % x), '0', '0', '0', '0', '0', 'base_footprint', 'base_link'])]
 
 
 def generate_launch_description():
@@ -51,6 +62,10 @@ def generate_launch_description():
         'use_sim_time', default_value='false',
         description='Usar reloj de simulacion')
 
+    drive_arg = DeclareLaunchArgument(
+        'drive', default_value='4wd', choices=['4wd', '2wd'],
+        description='Traccion: 4wd (skid-steer) o 2wd (2 ruedas traseras + rueda loca)')
+
     slam         = LaunchConfiguration('slam')
     map_path     = LaunchConfiguration('map')
     use_camera   = LaunchConfiguration('use_camera')
@@ -61,6 +76,7 @@ def generate_launch_description():
     rrc_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(rrc_dir, 'launch', 'rrc_lite.launch.py')),
+        launch_arguments={'drive': LaunchConfiguration('drive')}.items(),
         condition=UnlessCondition(sim_mode),
     )
 
@@ -103,12 +119,7 @@ def generate_launch_description():
     )
 
     # base_footprint → base_link (siempre; en hardware lo necesita el EKF también)
-    base_footprint_tf = Node(
-        package='tf2_ros',
-        executable='static_transform_publisher',
-        name='base_footprint_to_base_link',
-        arguments=['0', '0', '0', '0', '0', '0', 'base_footprint', 'base_link'],
-    )
+    base_footprint_tf = OpaqueFunction(function=_base_footprint_tf)
 
     # ── TFs estaticos falsos (solo en sim_mode) ────────────────────────────────
     # Sin hardware no hay EKF ni SLAM publicando TFs.
@@ -196,6 +207,7 @@ def generate_launch_description():
         use_camera_arg,
         sim_mode_arg,
         use_sim_time_arg,
+        drive_arg,
 
         # Hardware (saltado en sim_mode)
         rrc_launch,
