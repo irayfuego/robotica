@@ -18,6 +18,9 @@ import map_versions as mv
 from mision import Plataforma
 
 
+EDAD_MAX_ESTADO_S = 5.0
+
+
 def _exigir_dominio_77():
     if (os.environ.get("ROS_DOMAIN_ID") != "77"
             or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST"):
@@ -46,6 +49,7 @@ class AdaptadorSim(Plataforma):
         self.log_launch = log_launch or os.path.join(self.dir_versiones, "launch.log")
         self._proc = None
         self._estado = None
+        self._t_estado = None
         self._lock = threading.Lock()
         rclpy.init()
         self.node = rclpy.create_node("mision_sim")
@@ -70,6 +74,7 @@ class AdaptadorSim(Plataforma):
         if isinstance(d, dict):
             with self._lock:
                 self._estado = d
+                self._t_estado = time.monotonic()
 
     def _llamar(self, cli, espera_s=5.0):
         """Llama a un Trigger sin bloquear el hilo principal mas de espera_s. -> (ok, msg)."""
@@ -123,6 +128,9 @@ class AdaptadorSim(Plataforma):
                "tiempo_max_s:=%g" % self.tiempo_max_s]
         if grafo_ref:
             cmd.append("slam_grafo:=%s" % grafo_ref)
+        with self._lock:              # solo cuentan muestras de este lanzamiento
+            self._estado = None
+            self._t_estado = None
         self._log = open(self.log_launch, "ab")
         self._proc = subprocess.Popen(cmd, stdout=self._log, stderr=subprocess.STDOUT,
                                       start_new_session=True)
@@ -142,17 +150,25 @@ class AdaptadorSim(Plataforma):
         return ok
 
     def estado_explorador(self):
+        """Ultima muestra del explorador, o None si el launch ha muerto o la muestra
+        tiene mas de EDAD_MAX_ESTADO_S (el explorador publica a 1 Hz)."""
+        proc = getattr(self, "_proc", None)
+        if proc is None or proc.poll() is not None:
+            return None
         with self._lock:
-            return dict(self._estado) if self._estado else None
+            e, t = self._estado, getattr(self, "_t_estado", None)
+        if not e or t is None or time.monotonic() - t > EDAD_MAX_ESTADO_S:
+            return None
+        return dict(e)
 
     def bateria_v(self):
         return None
 
     def pedir_volver(self):
-        self._llamar(self.cli_volver)
+        return self._llamar(self.cli_volver)
 
     def cancelar(self):
-        self._llamar(self.cli_cancelar)
+        return self._llamar(self.cli_cancelar)
 
     def guardar_version(self, etiqueta, nota):
         antes = set(os.listdir(self.dir_versiones))

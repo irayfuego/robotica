@@ -53,6 +53,7 @@ RUTA_ESTADO_DEFECTO = os.path.join("~", ".local", "state", "robot", "mision.json
 CLAVES_EVENTO = frozenset({
     "t", "t_mono", "evento", "estado", "motivo", "metas_ok", "distancia_m", "tiempo_s",
     "ident", "yaml", "veredicto", "bateria_v", "ok", "parcial", "activada",
+    "intento", "error",
 })
 
 
@@ -66,6 +67,8 @@ class ConfigMision:
     timeout_arranque_s: float = 180.0
     etiqueta: str = "exploracion"
     ruta_estado: str = RUTA_ESTADO_DEFECTO
+    silencio_max_s: float = 10.0   # sin estado del explorador: la mision falla
+    intentos_acuse: int = 3        # peticiones sin acuse antes de escalar
 
 
 class Plataforma:
@@ -95,9 +98,11 @@ class Plataforma:
         raise NotImplementedError
 
     def pedir_volver(self):
+        """-> (ok, mensaje). Solo cuenta como hecho con acuse explicito."""
         raise NotImplementedError
 
     def cancelar(self):
+        """-> (ok, mensaje). Solo cuenta como hecho con acuse explicito."""
         raise NotImplementedError
 
     def guardar_version(self, etiqueta, nota):
@@ -126,6 +131,15 @@ class AdaptadorReal(Plataforma):
 
     def parar(self):
         pass
+
+
+def _acuse(r):
+    """Normaliza la respuesta de pedir_volver/cancelar. Sin respuesta no hay acuse."""
+    if r is True:
+        return True, ""
+    if isinstance(r, (tuple, list)) and r:
+        return bool(r[0]), str(r[1]) if len(r) > 1 and r[1] is not None else ""
+    return False, "sin acuse"
 
 
 def _num(x):
@@ -158,6 +172,9 @@ class Mision:
         self._bat_log = None         # (t, v) del ultimo evento de bateria
         self._bat_bajo = False
         self._causa_parcial = None   # (estado_final, motivo) si hay que guardar versión parcial
+        self._fallos_volver = 0
+        self._fallos_cancelar = 0
+        self._t_ultimo_estado = None # reloj del adaptador de la ultima muestra del explorador
         self._recuperar_reinicio()
         self._persistir()
 
@@ -178,6 +195,12 @@ class Mision:
             d["activada"] = False
             d["pendiente_revision"] = False
             self._escribir_json(d)
+            try:
+                previo = os.path.splitext(self.ruta)[0] + ".interrumpida.json"
+                with open(previo, "w", encoding="utf-8", newline="\n") as f:
+                    json.dump(d, f, ensure_ascii=False)
+            except OSError:
+                pass
             self._evento("recuperacion", estado=FALLIDA, motivo="reinicio")
             self.recuperada = True
 
@@ -309,27 +332,58 @@ class Mision:
         if self.p.listo():
             if self.p.iniciar_exploracion():
                 self._t_explorar = self.p.ahora()
+                self._t_ultimo_estado = self._t_explorar
                 return self._ir(EXPLORANDO)
         if self.p.ahora() - self._t_inicio > self.cfg.timeout_arranque_s:
             return self._fallar("timeout de arranque (%gs)" % self.cfg.timeout_arranque_s)
         return None
 
     def _pedir_volver(self, motivo):
+        """Solo pasa a VOLVIENDO con acuse del explorador; si no, reintenta y escala."""
         if self._volver_pedido:
-            return
+            return None
+        ok, msg = _acuse(self.p.pedir_volver())
+        if not ok:
+            self._fallos_volver += 1
+            self._evento("pedir_volver_fallido", motivo=motivo, intento=self._fallos_volver,
+                         error=msg[:200])
+            if self._fallos_volver >= self.cfg.intentos_acuse:
+                return self._cancelar_explorador(
+                    FALLIDA, "el explorador no acepta volver (%s)" % (msg or "sin acuse"))
+            return None
         self._volver_pedido = True
-        self.p.pedir_volver()
         self._evento("pedir_volver", motivo=motivo)
         self.motivo = motivo
         if self.estado == EXPLORANDO:
             self._ir(VOLVIENDO, motivo)
+        return None
+
+    def _cancelar_explorador(self, estado_final, motivo):
+        """Cancela la exploracion. Con acuse guarda una version parcial; sin acuse
+        reintenta y, agotados los intentos, para todo sin guardar (no hay garantia
+        de que el robot este quieto mientras se guarda)."""
+        ok, msg = _acuse(self.p.cancelar())
+        if ok:
+            self._causa_parcial = (estado_final, motivo)
+            return self._ir(GUARDANDO, motivo)
+        self._fallos_cancelar += 1
+        self._evento("cancelar_fallido", motivo=motivo, intento=self._fallos_cancelar,
+                     error=msg[:200])
+        if self._fallos_cancelar >= self.cfg.intentos_acuse:
+            return self._terminar(FALLIDA, "%s; el explorador no confirma la cancelacion "
+                                           "(%s): parada forzada, sin version"
+                                  % (motivo, msg or "sin acuse"))
+        return None
 
     def _en_ruta(self):
-        est = self.p.estado_explorador() or {}
+        est = self.p.estado_explorador()
+        ahora = self.p.ahora()
+        if est:
+            self._t_ultimo_estado = ahora
+        est = est or {}
         antes = (self.progreso["metas_ok"], self.progreso["distancia_m"])
         self._leer_progreso(est)
         exp = est.get("estado")
-        ahora = self.p.ahora()
         transcurrido = ahora - self._t_explorar
         # Refresco del JSON para el panel: al cambiar metas/distancia y como mucho cada 2 s.
         if (antes != (self.progreso["metas_ok"], self.progreso["distancia_m"])
@@ -338,9 +392,13 @@ class Mision:
             self._persistir()
 
         if self._cancelar:
-            self.p.cancelar()
-            self._causa_parcial = (CANCELADA, "cancelada por el usuario")
-            return self._ir(GUARDANDO, "cancelada por el usuario")
+            return self._cancelar_explorador(CANCELADA, "cancelada por el usuario")
+        # Explorador mudo (proceso muerto o estado caducado): no esperar al limite global.
+        silencio = ahora - (self._t_ultimo_estado if self._t_ultimo_estado is not None
+                            else self._t_explorar)
+        if silencio > self.cfg.silencio_max_s:
+            return self._cancelar_explorador(
+                FALLIDA, "sin estado del explorador durante %.0f s" % silencio)
         if exp == EXP_TERMINADO:
             self._causa_parcial = None
             return self._ir(GUARDANDO, self.motivo)
@@ -356,9 +414,7 @@ class Mision:
 
         # Limite duro: el regreso no acaba a tiempo.
         if transcurrido > self.cfg.tiempo_max_s + self.cfg.margen_regreso_s:
-            self.p.cancelar()
-            self._causa_parcial = (FALLIDA, "tiempo agotado sin completar el regreso")
-            return self._ir(GUARDANDO, "tiempo agotado sin completar el regreso")
+            return self._cancelar_explorador(FALLIDA, "tiempo agotado sin completar el regreso")
         if not self._volver_pedido:
             if transcurrido >= self.cfg.tiempo_max_s - self.cfg.margen_regreso_s:
                 return self._pedir_volver("limite de tiempo")

@@ -28,6 +28,8 @@ class Falso(ms.Plataforma):
         self.guardado = {"ok": True, "yaml": "/v/a/a.yaml", "grafo_ok": True,
                          "ident": "a", "error": None}
         self.fallar_en = None       # nombre del metodo que lanza excepcion
+        self.acuses_volver = []     # respuestas programadas; vacío -> (True, "ok")
+        self.acuses_cancelar = []
         self.llamadas = []
 
     def _reg(self, nombre, *a):
@@ -59,7 +61,7 @@ class Falso(ms.Plataforma):
 
     def estado_explorador(self):
         self._reg("estado")
-        return dict(self.exp)
+        return dict(self.exp) if self.exp is not None else None
 
     def bateria_v(self):
         self._reg("bateria")
@@ -67,9 +69,11 @@ class Falso(ms.Plataforma):
 
     def pedir_volver(self):
         self._reg("volver")
+        return self.acuses_volver.pop(0) if self.acuses_volver else (True, "ok")
 
     def cancelar(self):
         self._reg("cancelar")
+        return self.acuses_cancelar.pop(0) if self.acuses_cancelar else (True, "ok")
 
     def guardar_version(self, etiqueta, nota):
         self._reg("guardar")
@@ -496,6 +500,87 @@ class TestPersistencia(Base):
             ult = json.loads(f.read().strip().splitlines()[-1])
         self.assertNotIn("voz", ult)
         self.assertNotIn("nombre", ult)
+
+
+class TestAcusesYSilencio(Base):
+    """Hallazgos del banco de regresión de Luna y la revisión de Astra (18-12)."""
+
+    def test_volver_sin_acuse_no_anuncia_y_reintenta(self):
+        m = self.explorando(tiempo_max_s=100, margen_regreso_s=30)
+        self.p.acuses_volver = [(False, "rechazado")]
+        self.p.t = 80.0
+        m.paso()
+        self.assertEqual(m.estado, ms.EXPLORANDO)
+        m.paso()                      # segundo intento con acuse
+        self.assertEqual(m.estado, ms.VOLVIENDO)
+        self.assertEqual(self.p.n("volver"), 2)
+
+    def test_volver_sin_acuse_escala_a_cancelar(self):
+        m = self.explorando(tiempo_max_s=100, margen_regreso_s=30)
+        self.p.acuses_volver = [(False, "rechazado")] * 3
+        self.p.t = 80.0
+        self.hasta(m, ms.FALLIDA, max_pasos=10, dt=0.5)
+        self.assertEqual(self.p.n("volver"), 3)
+        self.assertEqual(self.p.n("cancelar"), 1)
+        self.assertTrue(m.version["parcial"])
+        self.assertIn("no acepta volver", m.motivo)
+        self.assertEqual(self.p.n("parar"), 1)
+
+    def test_cancelar_sin_acuse_no_guarda(self):
+        m = self.explorando()
+        self.p.acuses_cancelar = [(False, "rechazado")] * 3
+        m.cancelar()
+        m.paso()
+        self.assertNotEqual(m.estado, ms.GUARDANDO)
+        self.hasta(m, ms.FALLIDA, max_pasos=5)
+        self.assertEqual(self.p.n("cancelar"), 3)
+        self.assertEqual(self.p.n("guardar"), 0)
+        self.assertIsNone(m.version)
+        self.assertIn("parada forzada", m.motivo)
+        self.assertEqual(self.p.n("parar"), 1)
+
+    def test_cancelar_con_acuse_tras_un_fallo(self):
+        m = self.explorando()
+        self.p.acuses_cancelar = [(False, "sin respuesta")]
+        m.cancelar()
+        self.hasta(m, ms.CANCELADA, max_pasos=6)
+        self.assertEqual(self.p.n("cancelar"), 2)
+        self.assertTrue(m.version["parcial"])
+
+    def test_respuesta_vacia_no_es_acuse(self):
+        m = self.explorando()
+        self.p.acuses_cancelar = [None, None, None]
+        m.cancelar()
+        self.hasta(m, ms.FALLIDA, max_pasos=5)
+        self.assertEqual(self.p.n("guardar"), 0)
+
+    def test_explorador_mudo_falla_sin_esperar_al_limite(self):
+        m = self.explorando(tiempo_max_s=1800, silencio_max_s=10)
+        t0 = self.p.t
+        self.p.exp = None
+        self.hasta(m, ms.FALLIDA, max_pasos=20)
+        self.assertLess(self.p.t - t0, 15)
+        self.assertIn("sin estado del explorador", m.motivo)
+        self.assertTrue(m.version["parcial"])
+
+    def test_muestras_validas_mantienen_viva_la_mision(self):
+        m = self.explorando(silencio_max_s=10)
+        for _ in range(30):
+            m.paso()
+            self.p.t += 1.0
+        self.assertEqual(m.estado, ms.EXPLORANDO)
+
+    def test_reinicio_conserva_la_mision_interrumpida(self):
+        m = self.explorando()
+        self.assertEqual(m.estado, ms.EXPLORANDO)
+        m2 = self.nueva()
+        self.assertTrue(m2.recuperada)
+        previo = os.path.splitext(self.ruta)[0] + ".interrumpida.json"
+        with open(previo, encoding="utf-8") as f:
+            d = json.load(f)
+        self.assertEqual(d["estado"], ms.FALLIDA)
+        self.assertEqual(d["motivo"], "reinicio")
+        self.assertFalse(d["activada"])
 
 
 class TestReal(unittest.TestCase):
