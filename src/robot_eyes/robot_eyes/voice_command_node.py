@@ -73,6 +73,7 @@ except ImportError:
 
 # Reutiliza el cliente MCP HTTP+SSE del nodo de TTS (mismo servidor, puerto 3000)
 from .huskylens_tts_node import McpSseClient
+from .mission_voice import MissionVoice
 
 
 # --------------------------------------------------------------------------- #
@@ -564,6 +565,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self._conv_until = 0.0      # timestamp hasta el que seguimos "en charla"
         self._history = []          # turnos [{'role','text'}] para memoria del LLM
 
+        self.declare_parameter('mission_voice_enabled', False)
+        self._mission_voice = MissionVoice() if self.get_parameter('mission_voice_enabled').value else None
+
         # Publicadores
         self._pub_raw      = self.create_publisher(String, '/robot/voice_raw',     10)
         self._pub_emotion  = self.create_publisher(String, '/robot_eyes/emotion',  10)
@@ -585,6 +589,9 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         self.create_subscription(String, '/robot/say', self._cb_say_seen, 10)
         self.create_subscription(String, '/robot_eyes/behavior',
                                  self._cb_behavior_seen, 10)
+
+        if self._mission_voice is not None:
+            threading.Thread(target=self._mission_status_loop, daemon=True).start()
 
         if not HAS_VOSK:
             self.get_logger().error(
@@ -974,6 +981,19 @@ class VoiceCommandNode(Node if HAS_ROS else object):
         Asi solo las frases dirigidas explicitamente al robot consumen cuota.
         """
         norm = normalize(text)
+        voice = getattr(self, '_mission_voice', None)
+        if voice is not None:
+            result = voice.command(norm, time.monotonic())
+            if result is not None:
+                order, speech = result
+                if order:
+                    try:
+                        self._mission_voice.request(order)
+                    except (OSError, ValueError):
+                        speech = 'No he podido enviar la solicitud de misión.'
+                if speech:
+                    self._publish(self._pub_say, speech)
+                return
 
         # ¿La frase va dirigida al LLM? Dos vias:
         #  - empieza por la wake-word ('robot ...', 'oye robot ...'), o
@@ -1025,6 +1045,17 @@ class VoiceCommandNode(Node if HAS_ROS else object):
 
         # Reglas locales: unico camino sin wake-word y fallback del LLM.
         self._dispatch_rules(norm)
+
+    def _mission_status_loop(self):
+        while self._running:
+            try:
+                state = self._mission_voice.get_status()
+                speech = self._mission_voice.status(state, time.monotonic())
+                if speech:
+                    self._publish(self._pub_say, speech)
+            except (OSError, ValueError):
+                pass
+            time.sleep(2)
 
     def _dispatch_gemini(self, instruction):
         """Llama a Gemini (con memoria de la conversacion) y publica el
