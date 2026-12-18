@@ -29,8 +29,12 @@ SQ2 = math.sqrt(2.0)
 # --------------------------------------------------------------------------
 @dataclass
 class Parametros:
+    # radio_robot + margen = robot_radius del costmap global de Nav2 (0,24): si el
+    # explorador exige más holgura que el planificador, da por inalcanzable lo que Nav2
+    # sí alcanza (con 0,28, un paso de 0,6 m dejaba fuera media casa); si exige menos,
+    # manda metas que Nav2 rechaza. test_radios_coherentes lo comprueba.
     radio_robot: float = 0.20
-    margen: float = 0.08
+    margen: float = 0.04
     umbral_libre: int = 25
     umbral_ocupado: int = 65
     min_frontera_celdas: int = 8

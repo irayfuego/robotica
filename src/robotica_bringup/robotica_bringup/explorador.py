@@ -36,7 +36,7 @@ from robotica_bringup.explorador_logica import (
 
 # nombre -> valor por defecto (los mismos nombres que Parametros)
 PARAMS_DEFECTO = {
-    'radio_robot': 0.20, 'margen': 0.08, 'umbral_libre': 25, 'umbral_ocupado': 65,
+    'radio_robot': 0.20, 'margen': 0.04, 'umbral_libre': 25, 'umbral_ocupado': 65,
     'min_frontera_celdas': 8, 'alcance_sensor': 2.5, 'escala_m': 3.0,
     'radio_lista_negra': 0.5, 'dist_min_meta': 0.4, 'timeout_meta_s': 90.0,
     'sin_progreso_s': 30.0, 'replanificar_s': 5.0, 'tiempo_max_s': 900.0,
