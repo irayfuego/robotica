@@ -52,6 +52,7 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 from std_srvs.srv import Trigger
 from rrc_lite_ros2.avisador import Avisador
+from rrc_lite_ros2.conexion_placa import abrir_placa
 
 from tf2_ros import TransformBroadcaster
 
@@ -186,7 +187,8 @@ class RrcLiteNode(Node):
         # ── Hardware ─────────────────────────────────────────────────────────
         self.get_logger().info(f'Conectando a placa Hiwonder en {device}...')
         try:
-            self._board = HiwonderBoard(device, baudrate)
+            # Espera a la placa si se enciende después de la Pi (antes el nodo moría).
+            self._board = abrir_placa(device, baudrate, self.get_logger(), HiwonderBoard)
             self._board.stop_motors()
             self._board.enable_reception()
             self._board.set_buzzer(1800, 0.05, 0.01, 2)   # beep de arranque
@@ -390,7 +392,11 @@ def main(args=None):
     # Import local: las pruebas sustituyen rclpy por un modulo simulado.
     from rclpy.executors import ExternalShutdownException
     rclpy.init(args=args)
-    node = RrcLiteNode()
+    try:
+        node = RrcLiteNode()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        rclpy.try_shutdown()   # parado mientras esperaba a la placa
+        return
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
