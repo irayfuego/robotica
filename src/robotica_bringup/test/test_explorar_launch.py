@@ -67,7 +67,7 @@ VALORES = {
     'composicion': 'true', 'slam_modo': 'async', 'slam_params': '/tmp/slam.yaml',
     'nav2_params': '/tmp/nav2.yaml', 'explorador': 'true', 'autoarranque': 'false',
     'slam_tf_periodo': '0.05', 'slam_grafo': '', 'slam_pose_grafo': '0,0,0',
-    'tiempo_max_s': '900.0',
+    'tiempo_max_s': '900.0', 'keepout_mask': '',
 }
 
 
@@ -164,6 +164,17 @@ class TestExplorarLaunch(unittest.TestCase):
             self.assertNotIn(n, comps)
         for n in ('controller_server', 'behavior_server', 'velocity_smoother'):
             self.assertEqual(dict(comps[n]['remappings'])['cmd_vel'], 'cmd_vel_nav')
+
+    def test_nav2_keepout(self):
+        # Sin máscara no se añade nada; con máscara, keepout_sim.yaml va al contenedor.
+        self.assertEqual(self.m._keepout(ctx()), [])
+        (contenedor,) = self.m._nav2(ctx(keepout_mask='/tmp/mascara.yaml'))
+        params = contenedor.kwargs['parameters']
+        self.assertEqual(params[0], '/tmp/nav2.yaml')
+        self.assertTrue(params[1].endswith('keepout_sim.yaml'))
+        for c in contenedor.kwargs['composable_node_descriptions']:
+            if c.kwargs['name'] != 'lifecycle_manager_navigation':
+                self.assertEqual(c.kwargs['parameters'], params)
 
     def test_nav2_sin_composicion(self):
         nodos = self.m._nav2(ctx(composicion='false'))

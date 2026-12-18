@@ -91,14 +91,43 @@ def _simulacion_y_tf(context, *args, **kwargs):
     return [sim, base_tf, laser_tf]
 
 
+def _keepout(context, *args, **kwargs):
+    mask = LaunchConfiguration('keepout_mask').perform(context).strip()
+    if not mask:
+        return []
+    _comprobar_entorno(context)
+    if not os.path.isabs(mask) or not os.path.isfile(mask):
+        raise RuntimeError('keepout_mask debe ser una ruta absoluta a un YAML existente')
+    return [
+        Node(package='nav2_map_server', executable='map_server', name='keepout_mask_server',
+             output='screen', parameters=[{'yaml_filename': mask,
+                 'frame_id': 'map'}],
+             remappings=[('map', '/keepout_filter_mask')]),
+        Node(package='nav2_map_server', executable='costmap_filter_info_server',
+             name='keepout_info_server', output='screen',
+             parameters=[{'type': 0, 'filter_info_topic': '/keepout_filter_info',
+                          'mask_topic': '/keepout_filter_mask', 'base': 0.0,
+                          'multiplier': 1.0}]),
+        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
+             name='lifecycle_manager_keepout', output='screen',
+             parameters=[{'autostart': True, 'node_names':
+                          ['keepout_mask_server', 'keepout_info_server']}]),
+    ]
+
+
 def _nav2(context, *args, **kwargs):
     params = LaunchConfiguration('nav2_params').perform(context)
+    mask = LaunchConfiguration('keepout_mask').perform(context).strip()
+    param_files = [params]
+    if mask:
+        cfg = os.path.join(get_package_share_directory('robotica_bringup'), 'config')
+        param_files.append(os.path.join(cfg, 'keepout_sim.yaml'))
     nombres = [n for _, n, _ in NAV2_NODOS]
     gestor = {'autostart': True, 'bond_timeout': 4.0, 'node_names': nombres}
     if LaunchConfiguration('composicion').perform(context).lower() in ('true', '1'):
         # Un solo proceso para todo Nav2: ahorra mucha RAM en la Pi de 2 GB.
         componentes = [
-            ComposableNode(package=pkg, plugin=plugin, name=name, parameters=[params],
+            ComposableNode(package=pkg, plugin=plugin, name=name, parameters=param_files,
                            remappings=NAV2_REMAPEOS.get(name, []))
             for pkg, name, plugin in NAV2_NODOS]
         componentes.append(ComposableNode(
@@ -110,10 +139,10 @@ def _nav2(context, *args, **kwargs):
         return [ComposableNodeContainer(
             name='nav2_container', namespace='', package='rclcpp_components',
             executable='component_container_isolated', output='screen',
-            parameters=[params],
+            parameters=param_files,
             composable_node_descriptions=componentes)]
     nodos = [Node(package=pkg, executable=name, name=name, output='screen',
-                  parameters=[params], remappings=NAV2_REMAPEOS.get(name, []))
+                  parameters=param_files, remappings=NAV2_REMAPEOS.get(name, []))
              for pkg, name, _ in NAV2_NODOS]
     nodos.append(Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
                       name='lifecycle_manager_navigation', output='screen',
@@ -187,6 +216,8 @@ def generate_launch_description():
                               description="Pose del robot en el mapa retomado: 'x,y,yaw'"),
         DeclareLaunchArgument('slam_tf_periodo', default_value='0.05',
                               description='Periodo (s) de la TF map->odom del SLAM (mapeo usa 0,02)'),
+        DeclareLaunchArgument('keepout_mask', default_value='',
+                              description='YAML absoluto de máscara sintética; vacío desactiva keepout'),
         DeclareLaunchArgument('nav2_params', default_value=os.path.join(cfg, 'nav2_explorar.yaml')),
         DeclareLaunchArgument('explorador', default_value='true',
                               description='true: lanza el nodo explorador'),
@@ -213,6 +244,7 @@ def generate_launch_description():
         OpaqueFunction(function=_comprobar_entorno),
         OpaqueFunction(function=_simulacion_y_tf),
         OpaqueFunction(function=_slam),
+        OpaqueFunction(function=_keepout),
         OpaqueFunction(function=_nav2),
         twist_mux,
         explorador,

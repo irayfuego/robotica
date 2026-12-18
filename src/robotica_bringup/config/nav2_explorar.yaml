@@ -129,6 +129,7 @@ local_costmap:
         inflation_radius: 0.35
       always_send_full_costmap: false
 
+# Keepout desactivado por defecto. Ver overlay keepout_sim.yaml para simulación.
 global_costmap:
   global_costmap:
     ros__parameters:
