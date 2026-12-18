@@ -50,6 +50,8 @@ from geometry_msgs.msg import Twist, TwistStamped, TransformStamped, Vector3
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
+from std_srvs.srv import Trigger
+from rrc_lite_ros2.avisador import Avisador
 
 from tf2_ros import TransformBroadcaster
 
@@ -81,6 +83,10 @@ _G = 9.80665  # m/s²
 
 
 class RrcLiteNode(Node):
+
+    def _avisar(self, request, response):
+        response.success, response.message = self._avisador.avisar()
+        return response
 
     def __init__(self):
         super().__init__('rrc_lite_node')
@@ -188,6 +194,9 @@ class RrcLiteNode(Node):
         except Exception as e:
             self.get_logger().error(f'❌ Error al conectar con la placa: {e}')
             raise
+
+        self._avisador = Avisador(self._board)
+        self._servicio_aviso = self.create_service(Trigger, '/robot/avisar', self._avisar)
 
         self._gyro_scale = float(self.get_parameter('gyro_scale').value)
         self._gyro_bias = GyroBias(

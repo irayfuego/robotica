@@ -186,6 +186,7 @@ class NodeWiringTest(unittest.TestCase):
                 self.logger = Mock()
                 self.create_subscription = Mock()
                 self.create_timer = Mock()
+                self.create_service = Mock()
 
             def get_logger(self):
                 return self.logger
@@ -215,6 +216,7 @@ class NodeWiringTest(unittest.TestCase):
             'nav_msgs.msg': SimpleNamespace(Odometry=message),
             'sensor_msgs.msg': SimpleNamespace(Imu=message),
             'std_msgs.msg': SimpleNamespace(Float32=message),
+            'std_srvs.srv': SimpleNamespace(Trigger=message),
             'tf2_ros': SimpleNamespace(TransformBroadcaster=Mock()),
             'serial': Mock(),
         }
