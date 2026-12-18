@@ -31,7 +31,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 
 from robotica_bringup.explorador_logica import (
-    ACTIVOS, INACTIVO, MaquinaExploracion, Parametros, Rejilla,
+    ACTIVOS, INACTIVO, VOLVIENDO, MaquinaExploracion, Parametros, Rejilla,
 )
 
 # nombre -> valor por defecto (los mismos nombres que Parametros)
@@ -295,10 +295,32 @@ class Explorador(Node):
         ps.pose.orientation.z = math.sin(meta.yaw / 2.0)
         ps.pose.orientation.w = math.cos(meta.yaw / 2.0)
         goal.pose = ps
-        self._goal = {'gen': gen, 'handle': None, 'cancelar': False}
+        self._goal = {'gen': gen, 'handle': None, 'cancelar': False,
+                      'regreso': self.maq.estado == VOLVIENDO}
         self.get_logger().info('Meta %d -> (%.2f, %.2f, yaw %.2f)' % (gen, meta.x, meta.y, meta.yaw))
-        fut = self.cliente.send_goal_async(goal)
+        try:
+            fut = self.cliente.send_goal_async(goal)
+        except Exception:
+            self._registrar_regreso(gen, 'excepcion_envio')
+            raise
         fut.add_done_callback(lambda f, g=gen: self._on_goal_response(f, g))
+
+    def _registrar_regreso(self, gen, evento, status=None, codigo=None, mensaje=None):
+        if gen != self._gen or not self._goal or not self._goal.get('regreso'):
+            return
+        categoria = 'ausente' if mensaje is None else 'vacio' if mensaje == '' else 'sin_clasificar'
+        if isinstance(mensaje, str) and mensaje:
+            m = mensaje.lower()
+            for clave, nombre in (('controller patience', 'paciencia_controlador'),
+                                  ('failed to create plan', 'fallo_plan'),
+                                  ('collision', 'colision')):
+                if clave in m:
+                    categoria = nombre
+                    break
+        status = status if type(status) is int else None
+        codigo = codigo if type(codigo) is int else None
+        self.get_logger().info('Regreso %d evento=%s status=%s codigo=%s mensaje=%s' %
+                               (gen, evento, status, codigo, categoria))
 
     def _on_goal_response(self, fut, gen):
         if gen != self._gen or self._goal is None:
@@ -312,11 +334,13 @@ class Explorador(Node):
             return
         try:
             handle = fut.result()
-        except Exception as e:
-            self.get_logger().error('Fallo enviando meta: %s' % e)
+        except Exception:
+            self._registrar_regreso(gen, 'excepcion_envio')
+            self.get_logger().error('Fallo enviando meta')
             self._resultado(False, gen)
             return
         if handle is None or not handle.accepted:
+            self._registrar_regreso(gen, 'sin_handle' if handle is None else 'rechazada')
             self.get_logger().warn('Meta %d rechazada por Nav2' % gen)
             self._nav2_activo = False         # se vuelve a preguntar en el próximo tick
             self._resultado(False, gen)
@@ -331,9 +355,15 @@ class Explorador(Node):
         if gen != self._gen:
             return                       # meta cancelada/sustituida: su resultado no cuenta
         try:
-            status = fut.result().status
-        except Exception as e:
-            self.get_logger().error('Fallo leyendo resultado: %s' % e)
+            respuesta = fut.result()
+            status = respuesta.status
+            resultado = getattr(respuesta, 'result', None)
+            self._registrar_regreso(gen, 'resultado', status,
+                                    getattr(resultado, 'error_code', None),
+                                    getattr(resultado, 'error_msg', None))
+        except Exception:
+            self._registrar_regreso(gen, 'excepcion_resultado')
+            self.get_logger().error('Fallo leyendo resultado')
             status = GoalStatus.STATUS_UNKNOWN
         self._resultado(status == GoalStatus.STATUS_SUCCEEDED, gen)
 
