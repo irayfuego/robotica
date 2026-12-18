@@ -210,7 +210,8 @@ class Explorador(Node):
             self.get_logger().info('Autoarranque: mapa, TF y Nav2 disponibles')
             self._iniciar_pendiente = True       # arranca con la pose exacta de TF
             self._pedir_tf(10.0)
-        self._ejecutar(self.maq.tick(t))
+        motivo = self._motivo_cancelacion_tick(t)
+        self._ejecutar(self.maq.tick(t), motivo_cancelacion=motivo)
         self._publicar_estado()
 
     # ------------------------------------------------------------------ servicios
@@ -257,7 +258,7 @@ class Explorador(Node):
         if self.maq.estado not in ACTIVOS:
             res.success, res.message = False, 'No hay exploración activa (%s)' % self.maq.estado
         else:
-            self._ejecutar(self.maq.cancelar(self._ahora()))
+            self._ejecutar(self.maq.cancelar(self._ahora()), motivo_cancelacion='usuario')
             res.success, res.message = True, 'Exploración cancelada'
         self._publicar_estado()
         return res
@@ -272,10 +273,20 @@ class Explorador(Node):
         return res
 
     # ------------------------------------------------------------------ Nav2
-    def _ejecutar(self, acciones):
+    def _motivo_cancelacion_tick(self, t):
+        # Mismas condiciones que _tick_volviendo; solo etiqueta si se cancela.
+        m = self.maq
+        if m.estado == VOLVIENDO and not m.casa_pendiente:
+            if t - m.t_meta > m.p.timeout_meta_s * 2:
+                return 'timeout_meta'
+            if t - m.ref_t > m.p.sin_progreso_s:
+                return 'sin_progreso'
+        return 'desconocido'
+
+    def _ejecutar(self, acciones, motivo_cancelacion='desconocido'):
         for a in acciones:
             if a[0] == 'cancelar_meta':
-                self._cancelar_meta_activa()
+                self._cancelar_meta_activa(motivo_cancelacion)
             elif a[0] == 'enviar_meta':
                 self._enviar_meta(a[1])
         if acciones:
@@ -375,10 +386,16 @@ class Explorador(Node):
         self._ejecutar(self.maq.resultado_meta(ok, self._ahora()))
         self._publicar_estado()
 
-    def _cancelar_meta_activa(self):
+    def _registrar_cancelacion_regreso(self, g, motivo):
+        if g and g.get('regreso'):
+            self.get_logger().info('Regreso %d evento=cancelacion status=None codigo=None mensaje=%s' %
+                                   (g['gen'], motivo))
+
+    def _cancelar_meta_activa(self, motivo='desconocido'):
         g = self._goal
         if g is None:
             return
+        self._registrar_cancelacion_regreso(g, motivo)
         self._gen += 1                   # invalida callbacks pendientes de esa meta
         self._goal = None
         if g['handle'] is not None:
@@ -398,6 +415,7 @@ class Explorador(Node):
                 self.maq.cancelar(self._ahora())
             g = self._goal
             fut = None
+            self._registrar_cancelacion_regreso(g, 'apagado')
             if g is not None and g['handle'] is not None:
                 fut = g['handle'].cancel_goal_async()
             self._gen += 1
