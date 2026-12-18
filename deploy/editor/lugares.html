@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Lugares y zonas</title>
+<style>body{font:16px system-ui;margin:1em}canvas{border:1px solid;max-width:100%;height:auto;cursor:crosshair}label,button{margin:.3em}pre{white-space:pre-wrap}</style>
+<h1>Lugares y zonas prohibidas</h1>
+<p>Editor local. Carga el PGM P5 del mapa y copia la geometría de su YAML.</p>
+<label>PGM <input id="pgm" type="file" accept=".pgm"></label>
+<label>Documento JSON <input id="json" type="file" accept=".json"></label><br>
+<label>Versión <input id="version"></label>
+<label>Resolución <input id="res" type="number" step="any" value="0.05"></label>
+<label>Origen x <input id="ox" type="number" step="any" value="0"></label>
+<label>y <input id="oy" type="number" step="any" value="0"></label>
+<label>Yaw rad <input id="yaw" type="number" step="any" value="0"></label><br>
+<label>Modo <select id="mode"><option value="place">Lugar</option><option value="zone">Zona</option></select></label>
+<label>Nombre <input id="pname"></label><label>Orientación del lugar (rad) <input id="pyaw" type="number" step="any" value="0"></label>
+<button id="finish">Cerrar zona</button><button id="undo">Deshacer último</button>
+<button id="save">Descargar JSON</button>
+<p id="status"></p><canvas id="canvas"></canvas><pre id="items"></pre>
+<script>
+const el=id=>document.getElementById(id), canvas=el("canvas"), ctx=canvas.getContext("2d");
+let doc={version:"",places:{},zones:[]}, pending=[], base=null, history=[];
+const status=s=>el("status").textContent=s;
+const geom=()=>{let [r,x,y,a]=["res","ox","oy","yaw"].map(k=>Number(el(k).value));
+if(![r,x,y,a].every(Number.isFinite)||r<=0)throw Error("Geometría inválida");return [r,x,y,a]};
+function world(u,v){let [r,x,y,a]=geom(), i=u*r,j=(canvas.height-v)*r;
+return [x+Math.cos(a)*i-Math.sin(a)*j,y+Math.sin(a)*i+Math.cos(a)*j]}
+function pixel(x,y){let [r,ox,oy,a]=geom();return [(Math.cos(a)*(x-ox)+Math.sin(a)*(y-oy))/r,canvas.height-(-Math.sin(a)*(x-ox)+Math.cos(a)*(y-oy))/r]}
+function draw(){if(!base)return;ctx.putImageData(base,0,0);
+function line(p,closed){if(!p.length)return;ctx.beginPath();p.forEach(([x,y],i)=>{let [u,v]=pixel(x,y);i?ctx.lineTo(u,v):ctx.moveTo(u,v)});if(closed)ctx.closePath();ctx.strokeStyle="red";ctx.lineWidth=2;ctx.stroke();if(closed){ctx.fillStyle="#ff000044";ctx.fill()}}
+doc.zones.forEach(p=>line(p,true));line(pending,false);
+for(let [n,p] of Object.entries(doc.places)){let [u,v]=pixel(p[0],p[1]);ctx.fillStyle="blue";ctx.beginPath();ctx.arc(u,v,4,0,7);ctx.fill();ctx.font="12px sans-serif";ctx.fillText(n,u+5,v)}}
+function refresh(){el("items").textContent=JSON.stringify(doc,null,2);draw()}
+function change(){history.push(JSON.stringify(doc))}
+function guarded(fn){return (...args)=>{try{fn(...args)}catch(e){status(e.message)}}}
+el("pgm").onchange=async()=>{try{let b=new Uint8Array(await el("pgm").files[0].arrayBuffer()),i=0;
+function token(){while(i<b.length){if(b[i]===35){while(i<b.length&&b[i]!==10)i++}else if(b[i]<=32)i++;else break}
+let s=i;while(i<b.length&&b[i]>32)i++;return new TextDecoder().decode(b.slice(s,i))}
+let magic=token(),w=Number(token()),h=Number(token()),max=Number(token());
+if(magic!=="P5"||max!==255||!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w*h>16000000)throw Error("PGM inválido");
+i++;if(b[i-1]===13&&b[i]===10)i++;if(b.length-i!==w*h)throw Error("Tamaño PGM inválido");
+canvas.width=w;canvas.height=h;base=ctx.createImageData(w,h);
+for(let n=0;n<w*h;n++){base.data[4*n]=base.data[4*n+1]=base.data[4*n+2]=b[i+n];base.data[4*n+3]=255}draw();status("Mapa cargado")}catch(e){status(e.message)}};
+el("json").onchange=async()=>{try{let d=JSON.parse(await el("json").files[0].text());
+if(!d||typeof d.version!=="string"||!d.places||Array.isArray(d.places)||!Array.isArray(d.zones))throw Error("Documento inválido");
+doc=d;el("version").value=d.version;pending=[];history=[];refresh()}catch(e){status(e.message)}};
+canvas.onclick=guarded(e=>{if(!base)return;let r=canvas.getBoundingClientRect(),p=world((e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height);
+if(el("mode").value==="zone"){pending.push(p)}else{let n=el("pname").value.trim(),a=Number(el("pyaw").value);
+if(!n||n.length>80||!Number.isFinite(a)||["__proto__","constructor","prototype"].includes(n))throw Error("Nombre u orientación inválidos");
+change();doc.places[n]=[...p,a]}refresh()});
+el("finish").onclick=guarded(()=>{if(pending.length<3)throw Error("Se requieren tres puntos");change();doc.zones.push(pending);pending=[];refresh()});
+el("undo").onclick=guarded(()=>{if(pending.length)pending.pop();else if(history.length)doc=JSON.parse(history.pop());refresh()});
+el("save").onclick=guarded(()=>{if(!el("version").value.trim()||pending.length)throw Error("Indica versión y cierra la zona");
+doc.version=el("version").value.trim();let u=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download="lugares.json";a.click();URL.revokeObjectURL(u);refresh()});
+for(let k of ["res","ox","oy","yaw"])el(k).onchange=guarded(draw);
+</script></html>
