@@ -12,6 +12,7 @@ import json
 import os
 import re
 import struct
+import mission_panel
 import subprocess
 import threading
 import zlib
@@ -26,7 +27,8 @@ import map_versions  # guardado de mapas por versiones (misma carpeta que este s
 os.environ.setdefault("ROS_DOMAIN_ID", "0")
 # Descubrimiento solo local con perfil Fast DDS (SHM + UDP en 127.0.0.1); ver deploy/config/fastdds_local.xml.
 # ROS_AUTOMATIC_DISCOVERY_RANGE anularia el perfil (rmw añade sus transportes), asi que se quita.
-os.environ.pop("ROS_AUTOMATIC_DISCOVERY_RANGE", None)
+if os.environ.get("ROBOT_MISION_SIM") != "1":
+    os.environ.pop("ROS_AUTOMATIC_DISCOVERY_RANGE", None)
 os.environ.setdefault("FASTRTPS_DEFAULT_PROFILES_FILE", "/home/mimavi/robotica_ws/deploy/config/fastdds_local.xml")
 os.environ.setdefault("ROS_STATIC_PEERS", "127.0.0.1")  # unicast por loopback
 os.environ.pop("ROS_LOCALHOST_ONLY", None)
@@ -442,6 +444,13 @@ PAGE = """<!DOCTYPE html>
 <button class="b-reset" onclick="act('reset_map')">🔄 Resetear mapa (reinicia modo actual)</button>
 <button class="b-info" onclick="act('status')">📊 Estado</button>
 
+<details id="mission"><summary>Exploración</summary>
+ <p id="mission-status" role="status">Sin datos de misión.</p>
+ <p id="mission-progress"></p>
+ <button class="b-map" id="mission-start" disabled onclick="startMission()">Explorar en simulación</button>
+ <button class="b-stop" id="mission-cancel" disabled onclick="cancelMission()">Cancelar simulación</button>
+ <img id="mission-map" hidden alt="Mapa en vivo">
+</details>
 <details id="diagnostics"><summary>Diagnóstico de solo lectura</summary>
  <p id="diag-status" role="status">Abra esta sección para ver la última muestra.</p>
  <dl id="diag-values" hidden>
@@ -585,6 +594,63 @@ async function refreshDiagnostics(){
 }
 diagPanel.addEventListener('toggle',refreshDiagnostics);
 setInterval(refreshDiagnostics,5000);
+const missionPanel=document.getElementById('mission');
+let missionLoading=false;
+async function refreshMission(){
+ if(!missionPanel.open||missionLoading)return;
+ missionLoading=true;
+ const button=document.getElementById('mission-cancel');
+ const map=document.getElementById('mission-map');
+ try{
+  const r=await fetch('/mission',{cache:'no-store'});
+  if(!r.ok)throw Error('sin datos');
+  const d=await r.json(), p=d.progreso||{};
+  document.getElementById('mission-status').textContent=d.estado+' · '+(d.motivo||'')+' · Actualización: '+(d.t?new Date(d.t*1000).toLocaleTimeString():'—');
+  document.getElementById('mission-progress').textContent=
+   'Metas: '+(p.metas_ok??'—')+' · Tiempo: '+(p.tiempo_s??'—')+
+   ' s · Batería: '+(d.bateria_v??'—')+' V · Fronteras: '+(p.fronteras_pendientes??'—');
+  button.disabled=!d.puede_cancelar;
+  document.getElementById('mission-start').disabled=!d.puede_iniciar;
+  if(d.en_curso){
+   const live=await (await fetch('/mission-live',{cache:'no-store'})).json();
+   const e=live.explorador||{};
+   document.getElementById('mission-progress').textContent=
+    'Metas: '+(e.metas_ok??p.metas_ok??'—')+' · Tiempo: '+(e.tiempo_s??p.tiempo_s??'—')+
+    ' s · Batería: '+(e.bateria_v??d.bateria_v??'—')+' V · Fronteras: '+(e.fronteras_pendientes??'—');
+   if(live.png){
+    const bytes=live.png.match(/../g).map(x=>parseInt(x,16));
+    if(map.src.startsWith('blob:'))URL.revokeObjectURL(map.src);
+    map.onload=()=>{map.hidden=false;};
+    map.onerror=()=>{map.hidden=true;};
+    map.src=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:'image/png'}));
+   }else map.hidden=true;
+  }else map.hidden=true;
+ }catch(e){
+  button.disabled=true; document.getElementById('mission-start').disabled=true; map.hidden=true;
+  document.getElementById('mission-status').textContent='Estado de misión no disponible.';
+ }finally{missionLoading=false;}
+}
+async function startMission(){
+ if(!confirm('¿Iniciar exploración simulada?'))return;
+ const b=document.getElementById('mission-start'); b.disabled=true;
+ try{
+  const r=await fetch('/mission-start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(!r.ok)throw Error('petición rechazada');
+  document.getElementById('mission-status').textContent='Arranque solicitado.';
+ }catch(e){document.getElementById('mission-status').textContent='No se pudo iniciar: '+e.message;}
+}
+async function cancelMission(){
+ if(!confirm('¿Cancelar la misión de simulación?'))return;
+ const button=document.getElementById('mission-cancel'); button.disabled=true;
+ try{
+  const r=await fetch('/mission-cancel',{method:'POST',
+   headers:{'Content-Type':'application/json'},body:'{}'});
+  if(!r.ok)throw Error('petición rechazada');
+  document.getElementById('mission-status').textContent='Cancelación solicitada.';
+ }catch(e){document.getElementById('mission-status').textContent='No se pudo cancelar: '+e.message;}
+}
+missionPanel.addEventListener('toggle',refreshMission);
+setInterval(refreshMission,5000);
 function val(id){return parseFloat(document.getElementById(id).value)}
 async function act(a, arg){
  const w=document.getElementById('wrap'), o=document.getElementById('out');
@@ -660,9 +726,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if mission_panel.habilitado() and self.headers.get("Host") not in (
+                "127.0.0.1:%d" % self.server.server_port, "localhost:%d" % self.server.server_port):
+            self._send(403, "host rechazado", "text/plain")
+            return
+        if mission_panel.habilitado() and u.path not in ("/", "/index.html", "/mission", "/mission-live", "/lugares-editor"):
+            self._send(404, "no existe", "text/plain")
+            return
         if u.path in ("/", "/index.html"):
-            self._send(200, PAGE.replace("__LIDAR_REPOSO__", str(get_lidar_reposo())),
+            page = PAGE
+            if mission_panel.habilitado():
+                page = page.replace("</style>", "#wrap > :not(#mission){display:none}</style>")
+                page = page.replace('<p id="mission-progress"></p>', '<p id="mission-progress"></p><p><a href="/lugares-editor" target="_blank" rel="noopener">Editor local de lugares y zonas</a></p>')
+            self._send(200, page.replace("__LIDAR_REPOSO__", str(get_lidar_reposo()) if not mission_panel.habilitado() else "0"),
                        "text/html; charset=utf-8")
+        elif u.path == "/lugares-editor" and mission_panel.habilitado():
+            from pathlib import Path
+            try:
+                html = (Path(__file__).resolve().parents[1] / "editor" / "lugares.html").read_text(encoding="utf-8")
+            except OSError:
+                self._send(404, "Editor no disponible", "text/plain")
+                return
+            self._send(200, html, "text/html; charset=utf-8")
+        elif u.path == "/mission":
+            d = mission_panel.estado()
+            self._send(200, json.dumps(d), "application/json; charset=utf-8")
+        elif u.path == "/mission-live":
+            self._send(200, json.dumps(mission_panel.muestra()), "application/json; charset=utf-8")
         elif u.path == "/diagnostico":
             self._send(200, json.dumps(_diagnostics.get()), "application/json; charset=utf-8")
         elif u.path == "/download":
@@ -699,6 +789,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "no existe", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        if mission_panel.habilitado() and self.headers.get("Host") not in (
+                "127.0.0.1:%d" % self.server.server_port, "localhost:%d" % self.server.server_port):
+            self._send(403, "host rechazado", "text/plain")
+            return
+        if mission_panel.habilitado() and self.path not in ("/mission-start", "/mission-cancel"):
+            self._send(404, "no existe", "text/plain")
+            return
+        if self.path in ("/mission-cancel", "/mission-start"):
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            if (self.headers.get_content_type() != "application/json"
+                    or (origin and origin not in ("http://" + (host or ""), "https://" + (host or "")))):
+                self._send(403, "rechazado", "text/plain")
+                return
+            ok = mission_panel.cancelar() if self.path == "/mission-cancel" else mission_panel.iniciar()
+            self._send(200 if ok else 409, "solicitada" if ok else "no disponible", "text/plain")
+            return
         if self.path != "/action":
             self._send(404, "no existe", "text/plain; charset=utf-8")
             return
@@ -717,4 +824,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    if os.environ.get("ROBOT_MISION_SIM") == "1" and not mission_panel.habilitado():
+        raise SystemExit("Configuración de simulación inválida")
+    if mission_panel.habilitado():
+        ThreadingHTTPServer(("127.0.0.1", 18080), Handler).serve_forever()
+    else:
+        ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

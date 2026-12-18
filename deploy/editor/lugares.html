@@ -3,6 +3,7 @@
 <style>body{font:16px system-ui;margin:1em}canvas{border:1px solid;max-width:100%;height:auto;cursor:crosshair}label,button{margin:.3em}pre{white-space:pre-wrap}</style>
 <h1>Lugares y zonas prohibidas</h1>
 <p>Editor local. Carga el PGM P5 del mapa y copia la geometría de su YAML.</p>
+<button id="example">Ejemplo</button>
 <label>PGM <input id="pgm" type="file" accept=".pgm"></label>
 <label>Documento JSON <input id="json" type="file" accept=".json"></label><br>
 <label>Versión <input id="version"></label>
@@ -18,6 +19,10 @@
 <script>
 const el=id=>document.getElementById(id), canvas=el("canvas"), ctx=canvas.getContext("2d");
 let doc={version:"",places:{},zones:[]}, pending=[], base=null, history=[];
+let version="";
+const hasEdits=()=>Object.keys(doc.places).length>0||doc.zones.length>0||pending.length>0;
+const discard=()=>!hasEdits()||confirm("¿Descartar las ediciones actuales?");
+function clearDocument(){doc={version:"",places:{},zones:[]};pending=[];history=[];version="";el("version").value="";el("json").value="";}
 const status=s=>el("status").textContent=s;
 const geom=()=>{let [r,x,y,a]=["res","ox","oy","yaw"].map(k=>Number(el(k).value));
 if(![r,x,y,a].every(Number.isFinite)||r<=0)throw Error("Geometría inválida");return [r,x,y,a]};
@@ -31,24 +36,46 @@ for(let [n,p] of Object.entries(doc.places)){let [u,v]=pixel(p[0],p[1]);ctx.fill
 function refresh(){el("items").textContent=JSON.stringify(doc,null,2);draw()}
 function change(){history.push(JSON.stringify(doc))}
 function guarded(fn){return (...args)=>{try{fn(...args)}catch(e){status(e.message)}}}
-el("pgm").onchange=async()=>{try{let b=new Uint8Array(await el("pgm").files[0].arrayBuffer()),i=0;
+function loadPgm(b){
+let i=0;
 function token(){while(i<b.length){if(b[i]===35){while(i<b.length&&b[i]!==10)i++}else if(b[i]<=32)i++;else break}
 let s=i;while(i<b.length&&b[i]>32)i++;return new TextDecoder().decode(b.slice(s,i))}
 let magic=token(),w=Number(token()),h=Number(token()),max=Number(token());
 if(magic!=="P5"||max!==255||!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w*h>16000000)throw Error("PGM inválido");
 i++;if(b[i-1]===13&&b[i]===10)i++;if(b.length-i!==w*h)throw Error("Tamaño PGM inválido");
-canvas.width=w;canvas.height=h;base=ctx.createImageData(w,h);
-for(let n=0;n<w*h;n++){base.data[4*n]=base.data[4*n+1]=base.data[4*n+2]=b[i+n];base.data[4*n+3]=255}draw();status("Mapa cargado")}catch(e){status(e.message)}};
+if(!discard())return false;
+clearDocument();canvas.width=w;canvas.height=h;base=ctx.createImageData(w,h);
+for(let n=0;n<w*h;n++){base.data[4*n]=base.data[4*n+1]=base.data[4*n+2]=b[i+n];base.data[4*n+3]=255}refresh();status("Mapa cargado. Indica su versión y geometría.");return true;
+}
+el("pgm").onchange=async()=>{try{const f=el("pgm").files[0];if(f)loadPgm(new Uint8Array(await f.arrayBuffer()));}catch(e){status(e.message)}finally{el("pgm").value=""}};
+el("example").onclick=guarded(()=>{
+ const w=80,h=60,header=new TextEncoder().encode("P5\n80 60\n255\n"),b=new Uint8Array(header.length+w*h);
+ b.set(header);for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+ b[header.length+y*w+x]=(x<2||y<2||x>=w-2||y>=h-2||(x===40&&y>20&&y<55))?0:254;
+ }
+ if(loadPgm(b)){version="ejemplo";el("version").value=version;doc.version=version;el("res").value="0.05";el("ox").value=el("oy").value=el("yaw").value="0";geometry=JSON.stringify(geom());status("Mapa sintético de ejemplo");}
+});
 el("json").onchange=async()=>{try{let d=JSON.parse(await el("json").files[0].text());
 if(!d||typeof d.version!=="string"||!d.places||Array.isArray(d.places)||!Array.isArray(d.zones))throw Error("Documento inválido");
-doc=d;el("version").value=d.version;pending=[];history=[];refresh()}catch(e){status(e.message)}};
-canvas.onclick=guarded(e=>{if(!base)return;let r=canvas.getBoundingClientRect(),p=world((e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height);
+if(!base)throw Error("Carga primero el mapa correspondiente");
+if(version&&version!==d.version)throw Error("La versión del documento no coincide");
+if(!discard()||!confirm("¿Confirmas que el JSON pertenece a este mapa y geometría?"))return;
+doc=d;version=d.version;el("version").value=version;pending=[];history=[];refresh()}catch(e){status(e.message)}finally{el("json").value=""}};
+canvas.onclick=guarded(e=>{if(!base)return;if(!version)throw Error("Indica primero la versión");let r=canvas.getBoundingClientRect(),p=world((e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height);
 if(el("mode").value==="zone"){pending.push(p)}else{let n=el("pname").value.trim(),a=Number(el("pyaw").value);
 if(!n||n.length>80||!Number.isFinite(a)||["__proto__","constructor","prototype"].includes(n))throw Error("Nombre u orientación inválidos");
 change();doc.places[n]=[...p,a]}refresh()});
 el("finish").onclick=guarded(()=>{if(pending.length<3)throw Error("Se requieren tres puntos");change();doc.zones.push(pending);pending=[];refresh()});
 el("undo").onclick=guarded(()=>{if(pending.length)pending.pop();else if(history.length)doc=JSON.parse(history.pop());refresh()});
 el("save").onclick=guarded(()=>{if(!el("version").value.trim()||pending.length)throw Error("Indica versión y cierra la zona");
-doc.version=el("version").value.trim();let u=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download="lugares.json";a.click();URL.revokeObjectURL(u);refresh()});
-for(let k of ["res","ox","oy","yaw"])el(k).onchange=guarded(draw);
+if(!version||el("version").value.trim()!==version)throw Error("Versión inválida");doc.version=version;let u=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download="lugares.json";a.click();URL.revokeObjectURL(u);refresh()});
+el("version").onchange=()=>{const v=el("version").value.trim();
+ if(hasEdits()&&v!==version){el("version").value=version;status("No se puede cambiar la versión con ediciones.");return;}
+ version=v;doc.version=v;refresh();
+};
+let geometry=JSON.stringify(geom());
+for(let k of ["res","ox","oy","yaw"])el(k).onchange=guarded(()=>{
+ if(hasEdits()){const [r,x,y,a]=JSON.parse(geometry);[r,x,y,a].forEach((v,i)=>el(["res","ox","oy","yaw"][i]).value=v);status("Geometría bloqueada mientras haya ediciones.");return;}
+ geometry=JSON.stringify(geom());draw();
+});
 </script></html>
