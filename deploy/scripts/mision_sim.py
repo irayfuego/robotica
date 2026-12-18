@@ -30,7 +30,8 @@ def _exigir_dominio_77():
 
 
 class AdaptadorSim(Plataforma):
-    def __init__(self, mundo, dir_versiones, tiempo_max_s=1800.0, log_launch=None):
+    def __init__(self, mundo, dir_versiones, tiempo_max_s=1800.0, log_launch=None,
+                 vista=None):
         _exigir_dominio_77()
         import rclpy
         from rclpy.executors import SingleThreadedExecutor
@@ -59,6 +60,15 @@ class AdaptadorSim(Plataforma):
         self.cli_iniciar = self.node.create_client(Trigger, "/explorador/iniciar")
         self.cli_cancelar = self.node.create_client(Trigger, "/explorador/cancelar")
         self.cli_volver = self.node.create_client(Trigger, "/explorador/volver")
+        # Vista en vivo para el panel: este proceso ya escucha al explorador durante toda la
+        # misión, así que también escucha /map y deja un JSON pequeño que el panel solo lee.
+        self._vista = None
+        if vista:
+            from nav_msgs.msg import OccupancyGrid
+            import vista_mision
+            self._vista = vista_mision.EscritorVista(vista, time.time())
+            self.node.create_subscription(OccupancyGrid, "/map", self._on_mapa, qos)
+            self.node.create_timer(2.0, self._escribir_vista)
         self._ex = SingleThreadedExecutor()
         self._ex.add_node(self.node)
         self._hilo = threading.Thread(target=self._ex.spin, daemon=True)
@@ -75,6 +85,18 @@ class AdaptadorSim(Plataforma):
             with self._lock:
                 self._estado = d
                 self._t_estado = time.monotonic()
+
+    def _on_mapa(self, m):
+        sello = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        self._vista.mapa(m.info.width, m.info.height, m.data, sello)
+
+    def _escribir_vista(self):
+        with self._lock:
+            d = dict(self._estado) if isinstance(self._estado, dict) else None
+        try:
+            self._vista.escribir(d)
+        except OSError:
+            pass
 
     def _llamar(self, cli, espera_s=5.0):
         """Llama a un Trigger sin bloquear el hilo principal mas de espera_s. -> (ok, msg)."""

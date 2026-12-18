@@ -496,6 +496,8 @@ def main(argv=None):
     ap.add_argument("--etiqueta", default="exploracion")
     ap.add_argument("--estado", default=RUTA_ESTADO_DEFECTO, help="ruta del JSON de estado")
     ap.add_argument("--salida-launch", default=None, help="fichero de registro del launch")
+    ap.add_argument("--vista", default=None,
+                    help="JSON de la vista en vivo para el panel (solo con --sim)")
     a = ap.parse_args(argv)
 
     cfg = ConfigMision(tiempo_max_s=a.tiempo_max, margen_regreso_s=a.margen_regreso,
@@ -506,7 +508,7 @@ def main(argv=None):
             ap.error("--sim requiere --mundo y --dir-versiones")
         from mision_sim import AdaptadorSim      # solo aqui: necesita rclpy
         plat = AdaptadorSim(a.mundo, a.dir_versiones, tiempo_max_s=a.tiempo_max,
-                            log_launch=a.salida_launch)
+                            log_launch=a.salida_launch, vista=a.vista)
     else:
         plat = AdaptadorReal()
     m = Mision(plat, cfg, grafo_ref=a.grafo or None)
