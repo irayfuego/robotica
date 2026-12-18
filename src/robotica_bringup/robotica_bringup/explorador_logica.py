@@ -346,7 +346,7 @@ def _pares_visibles(libre, cand, pts, alcance_celdas, trozo=20000):
 
 
 def elegir_meta(rejilla, pose_robot, casa, lista_negra, params,
-                presupuesto_m=INF, grupos_ignorados=()):
+                presupuesto_m=INF, grupos_ignorados=(), diagnostico=None):
     """Elige la mejor posición desde la que observar fronteras.
 
     pose_robot, casa: (x, y, yaw). lista_negra: lista de (x, y). grupos_ignorados: lista de
@@ -357,6 +357,8 @@ def elegir_meta(rejilla, pose_robot, casa, lista_negra, params,
       'sin_alcanzables' hay fronteras pero ninguna observable desde un sitio alcanzable
       'sin_reserva'     las hay, pero no queda presupuesto para ir y volver
     """
+    if diagnostico is not None:
+        diagnostico.clear()
     p = params
     res = rejilla.res
     ign = [(q[0], q[1], q[2] if len(q) > 2 else p.radio_lista_negra) for q in grupos_ignorados]
@@ -430,6 +432,14 @@ def elegir_meta(rejilla, pose_robot, casa, lista_negra, params,
         reserva_ok = (d_cand + d_vuelta) <= presupuesto_m
     else:
         reserva_ok = np.zeros(len(cand), dtype=bool)
+    if diagnostico is not None and not np.any(valido & reserva_ok):
+        costes = (d_cand + d_vuelta)[valido] if d_casa is not None else np.array([])
+        finitos = costes[np.isfinite(costes)]
+        diagnostico.update({
+            'causa': 'presupuesto_insuficiente' if finitos.size else 'ruta_casa_ausente',
+            'presupuesto_m': float(presupuesto_m) if math.isfinite(presupuesto_m) else None,
+            'minimo_ida_vuelta_m': float(finitos.min()) if finitos.size else None,
+        })
     valido &= reserva_ok
     if not valido.any():
         return None, 'sin_reserva'
@@ -494,6 +504,7 @@ class MaquinaExploracion:
         self.tiempo_s = 0.0
         self._t_ultimo = 0.0
         self.motivo_vuelta = ''
+        self.diagnostico_sin_reserva = None
 
     # ---- entradas -------------------------------------------------------
     def iniciar(self, pose, t):
@@ -518,6 +529,7 @@ class MaquinaExploracion:
         self._actualizar_tiempo(t)
         self.estado = CANCELADO
         self.motivo = 'cancelado_por_usuario'
+        self.diagnostico_sin_reserva = None
         self.meta = None
         return [('cancelar_meta',)]
 
@@ -533,6 +545,7 @@ class MaquinaExploracion:
         self._actualizar_tiempo(t)
         self.estado = FALLO
         self.motivo = motivo
+        self.diagnostico_sin_reserva = None
         self.meta = None
         return acc
 
@@ -665,9 +678,14 @@ class MaquinaExploracion:
                 self.motivo = 'sin_mapa_o_pose'
             return []
         t0 = time.perf_counter()
-        meta, motivo = self._elegir(self.rejilla, (self.x, self.y, self.yaw), self.casa,
-                                    self.lista_negra, self.p, self._presupuesto(),
-                                    self._ignorados())
+        diagnostico = {}
+        argumentos = (self.rejilla, (self.x, self.y, self.yaw), self.casa,
+                      self.lista_negra, self.p, self._presupuesto(), self._ignorados())
+        if self._elegir is elegir_meta:
+            meta, motivo = self._elegir(*argumentos, diagnostico=diagnostico)
+        else:
+            meta, motivo = self._elegir(*argumentos)
+        self.diagnostico_sin_reserva = diagnostico or None if motivo == 'sin_reserva' else None
         self.ms_eleccion = (time.perf_counter() - t0) * 1000.0
         self.mapa_nuevo = False
         if meta is None:
@@ -748,6 +766,8 @@ class MaquinaExploracion:
     def _iniciar_vuelta(self, motivo, t, cancelar):
         acc = [('cancelar_meta',)] if cancelar else []
         self.motivo_vuelta = motivo
+        if motivo != 'sin_reserva':
+            self.diagnostico_sin_reserva = None
         self.meta = None
         self.casa_pendiente = False
         if not self.p.volver_al_final and motivo not in ('volver_solicitado',):
@@ -774,6 +794,7 @@ class MaquinaExploracion:
     def estado_dict(self):
         return {
             'estado': self.estado,
+            'diagnostico_sin_reserva': self.diagnostico_sin_reserva,
             'motivo': self.motivo,
             'metas_ok': self.metas_ok,
             'metas_fallidas': self.metas_fallidas,
